@@ -61,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="check that the gateway and every configured model answer")
     check.add_argument("config", type=Path, help="experiment config (YAML)")
+    sub.add_parser("openapi", help="print the REST API's OpenAPI spec (JSON)")
+    report = sub.add_parser("report", help="Markdown research report for a recorded experiment")
+    report.add_argument("experiment_id", type=uuid.UUID)
+    export = sub.add_parser("export", help="export a recorded experiment's episodes and metrics")
+    export.add_argument("experiment_id", type=uuid.UUID)
+    export.add_argument("--format", choices=("csv", "jsonl"), default="jsonl")
     for p in (run, matched):
         p.add_argument("--skip-check", action="store_true", help="do not check the models first")
     return parser
@@ -84,7 +90,7 @@ def _matched(args: argparse.Namespace) -> int:
     from ace.agents import FileMemoryStore
     from ace.episode import EpisodeResult
     from ace.matched import ArmEntry, MismatchError, entries_for, run_matched
-    from ace.store import FileStore
+    from ace.store import FileStore, default_store
     from ace.tasks.splits import SplitTask
 
     try:
@@ -94,7 +100,9 @@ def _matched(args: argparse.Namespace) -> int:
         return 2
     if not _preflight(config, args):
         return 3
-    store = FileStore(args.out / "artifacts")
+    store = (
+        FileStore(args.out / "artifacts") if args.no_db else default_store(args.out / "artifacts")
+    )
     done: list[tuple[ArmEntry, SplitTask, EpisodeResult]] = []
     matched_id = uuid.uuid4().hex[:12]
     try:
@@ -191,7 +199,7 @@ def _evolve(args: argparse.Namespace) -> int:
     from ace.db import agent_database_url, database_url, evaluator_database_url
     from ace.evolve import evolve_arm, protocols_from, write
     from ace.matched import entries_for, run_matched
-    from ace.store import FileStore
+    from ace.store import default_store
 
     try:
         config = load_config(args.config)
@@ -209,7 +217,7 @@ def _evolve(args: argparse.Namespace) -> int:
     if not _preflight(config, args):
         return 3
     out = args.out / "evolve" / uuid.uuid4().hex[:12]
-    store = FileStore(args.out / "artifacts")
+    store = default_store(args.out / "artifacts")
     runner = CodecRunner()
     reports = [
         evolve_arm(
@@ -282,7 +290,7 @@ def _run(args: argparse.Namespace) -> int:
     from ace.agents import FileMemoryStore
     from ace.episode import run_episode
     from ace.recording import persist, summary, write_local
-    from ace.store import FileStore
+    from ace.store import default_store
 
     try:
         config = load_config(args.config)
@@ -292,7 +300,7 @@ def _run(args: argparse.Namespace) -> int:
     if not _preflight(config, args):
         return 3
     seed = args.seed if args.seed is not None else config.seeds[0]
-    store = FileStore(args.out / "artifacts")
+    store = default_store(args.out / "artifacts")
     memory = FileMemoryStore(args.out / "memory")
     experiment_id = str(uuid.uuid4())
     result = asyncio.run(
@@ -330,6 +338,27 @@ def _run(args: argparse.Namespace) -> int:
     return 0 if result.success else 1
 
 
+def _analyse(args: argparse.Namespace) -> int:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from ace import analysis
+    from ace.db import database_url
+    from ace.db import models as m
+
+    with Session(create_engine(database_url())) as s:
+        experiment = s.get(m.Experiment, args.experiment_id)
+        if experiment is None:
+            print(f"no experiment {args.experiment_id}", file=sys.stderr)
+            return 2
+        rows = analysis.episode_rows(s, experiment.id)
+    if args.command == "report":
+        print(analysis.report_markdown(experiment, rows, analysis.summarize(rows)))
+    else:
+        sys.stdout.write(analysis.to_csv(rows) if args.format == "csv" else analysis.to_jsonl(rows))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run":
@@ -342,5 +371,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _check(args)
     if args.command == "evolve":
         return _evolve(args)
+    if args.command == "openapi":
+        from ace import web
+
+        print(json.dumps(web.app.openapi(), indent=2, sort_keys=True))
+        return 0
+    if args.command in ("report", "export"):
+        return _analyse(args)
     build_parser().print_help()
     return 0

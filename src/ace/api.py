@@ -1,0 +1,427 @@
+"""The REST API: experiments, runs, protocols, traces, comparisons and exports.
+
+Three credentials, kept apart (bearer tokens from the environment):
+
+- ``ACE_ADMIN_TOKEN``: operators. Everything below except evaluator data.
+- ``ACE_EVALUATOR_TOKEN``: the evaluator's own views (evaluations with evidence).
+- ``ACE_AGENT_TOKEN``: agent-scoped views only, which never fetch private
+  evaluation data (scores, answers, evaluation details, traces).
+
+An agent token is refused (403) by every administrator and evaluator endpoint.
+The spec is served at ``/openapi.json`` and kept in ``docs/openapi.json``.
+"""
+
+import asyncio
+import difflib
+import hmac
+import os
+import uuid
+from collections.abc import Callable
+from functools import lru_cache
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
+from sqlalchemy import Engine, create_engine, select
+from sqlalchemy.orm import Session
+
+from ace import analysis
+from ace.config import ConfigError, parse_config
+from ace.db import database_url, evaluator_database_url
+from ace.db import models as m
+from ace.registry import Registry
+from ace.store import ArtifactError, DbStore
+
+Role = Literal["admin", "evaluator", "agent"]
+TOKENS = {
+    "admin": "ACE_ADMIN_TOKEN",
+    "evaluator": "ACE_EVALUATOR_TOKEN",
+    "agent": "ACE_AGENT_TOKEN",
+}
+
+
+def caller(authorization: Annotated[str | None, Header()] = None) -> Role:
+    """The role whose token was presented; 401 without a valid one."""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "a bearer token is required")
+    presented = authorization.removeprefix("Bearer ").encode()
+    for role, env in TOKENS.items():
+        expected = os.environ.get(env, "")
+        if expected and hmac.compare_digest(presented, expected.encode()):
+            return role  # type: ignore[return-value]
+    raise HTTPException(401, "unknown token")
+
+
+def require(*roles: Role) -> Callable[[Role], Role]:
+    def check(role: Annotated[Role, Depends(caller)]) -> Role:
+        if role not in roles:
+            raise HTTPException(403, f"not allowed for the {role} role")
+        return role
+
+    return check
+
+
+Admin = Depends(require("admin"))
+EvaluatorOrAdmin = Depends(require("evaluator", "admin"))
+Agent = Depends(require("agent"))
+
+
+@lru_cache(maxsize=1)
+def owner_engine() -> Engine:
+    return create_engine(database_url(), pool_pre_ping=True)
+
+
+@lru_cache(maxsize=1)
+def evaluator_engine() -> Engine | None:
+    url = evaluator_database_url()
+    return create_engine(url, pool_pre_ping=True) if url else None
+
+
+def session() -> Session:
+    return Session(owner_engine())
+
+
+router = APIRouter(prefix="/api")
+
+
+class ExperimentIn(BaseModel):
+    config: dict[str, Any]
+
+
+def _get(s: Session, model: Any, ident: uuid.UUID) -> Any:
+    row = s.get(model, ident)
+    if row is None:
+        raise HTTPException(404, f"no {model.__tablename__[:-1]} {ident}")
+    return row
+
+
+@router.get("/experiments", dependencies=[Admin])
+def list_experiments() -> list[dict[str, Any]]:
+    with session() as s:
+        rows = s.scalars(select(m.Experiment).order_by(m.Experiment.created_at.desc()).limit(200))
+        return [
+            {
+                "id": str(e.id),
+                "name": e.name,
+                "config_hash": e.config_hash,
+                "created_at": e.created_at.isoformat(),
+                "synthetic": any(
+                    v.get("kind") == "mock" for v in e.config.get("models", {}).values()
+                ),
+            }
+            for e in rows
+        ]
+
+
+@router.post("/experiments", dependencies=[Admin], status_code=201)
+def create_experiment(body: ExperimentIn) -> dict[str, str]:
+    try:
+        config = parse_config(body.config)
+    except ConfigError as e:
+        raise HTTPException(422, str(e)) from None
+    with session() as s, s.begin():
+        exp = m.Experiment(
+            id=uuid.uuid4(),
+            name=config.name,
+            config=config.resolved(),
+            config_hash=config.config_hash(),
+        )
+        s.add(exp)
+    return {"id": str(exp.id), "config_hash": exp.config_hash}
+
+
+@router.get("/experiments/{experiment_id}", dependencies=[Admin])
+def get_experiment(experiment_id: uuid.UUID) -> dict[str, Any]:
+    with session() as s:
+        e = _get(s, m.Experiment, experiment_id)
+        runs = s.scalars(
+            select(m.Run).where(m.Run.experiment_id == e.id).order_by(m.Run.created_at)
+        )
+        pops = s.scalars(select(m.Population).where(m.Population.experiment_id == e.id))
+        return {
+            "id": str(e.id),
+            "name": e.name,
+            "config": e.config,
+            "config_hash": e.config_hash,
+            "runs": [
+                {
+                    "id": str(r.id),
+                    "label": analysis.label_of(r),
+                    "arm": r.arm,
+                    "seed": r.seed,
+                    "status": r.status,
+                    "error": r.error,
+                }
+                for r in runs
+            ],
+            "populations": [{"id": str(p.id), "name": p.name} for p in pops],
+        }
+
+
+@router.get("/experiments/{experiment_id}/comparison", dependencies=[Admin])
+def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[str, Any]:
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+        rows = analysis.episode_rows(s, experiment_id)
+    return {"arms": analysis.summaries_json(analysis.summarize(rows, reference))}
+
+
+@router.get(
+    "/experiments/{experiment_id}/report.md", dependencies=[Admin], response_class=PlainTextResponse
+)
+def report(experiment_id: uuid.UUID) -> str:
+    with session() as s:
+        e = _get(s, m.Experiment, experiment_id)
+        rows = analysis.episode_rows(s, experiment_id)
+    return analysis.report_markdown(e, rows, analysis.summarize(rows))
+
+
+@router.get(
+    "/experiments/{experiment_id}/export.{fmt}",
+    dependencies=[Admin],
+    response_class=PlainTextResponse,
+)
+def export(experiment_id: uuid.UUID, fmt: Literal["csv", "jsonl"]) -> str:
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+        rows = analysis.episode_rows(s, experiment_id)
+    return analysis.to_csv(rows) if fmt == "csv" else analysis.to_jsonl(rows)
+
+
+@router.get("/runs/{run_id}", dependencies=[Admin])
+def get_run(run_id: uuid.UUID) -> dict[str, Any]:
+    with session() as s:
+        r = _get(s, m.Run, run_id)
+        episodes = s.scalars(
+            select(m.Episode).where(m.Episode.run_id == r.id).order_by(m.Episode.started_at)
+        )
+        gens = s.scalars(
+            select(m.Generation).where(m.Generation.run_id == r.id).order_by(m.Generation.number)
+        )
+        return {
+            "id": str(r.id),
+            "experiment_id": str(r.experiment_id),
+            "label": analysis.label_of(r),
+            "arm": r.arm,
+            "seed": r.seed,
+            "status": r.status,
+            "error": r.error,
+            "cancel_requested": r.cancel_requested,
+            "episodes": [{"id": str(e.id), "task_id": str(e.task_id)} for e in episodes],
+            "generations": [
+                {
+                    "number": g.number,
+                    "stop_reason": g.stop_reason,
+                    "decisions": g.record.get("decisions"),
+                    "spend": g.record.get("spend"),
+                    "active_before": str(g.active_before_id) if g.active_before_id else None,
+                    "active_after": str(g.active_after_id) if g.active_after_id else None,
+                }
+                for g in gens
+            ],
+        }
+
+
+def _trace(s: Session, episode: m.Episode) -> dict[str, Any]:
+    if episode.trace_artifact_hash is None:
+        raise HTTPException(404, "this episode has no stored trace")
+    import json
+
+    try:
+        return dict(json.loads(DbStore(owner_engine()).get(episode.trace_artifact_hash)))
+    except ArtifactError:
+        raise HTTPException(404, "the trace artifact is not in the durable store") from None
+
+
+@router.get("/episodes/{episode_id}/trace", dependencies=[Admin])
+def trace(episode_id: uuid.UUID) -> dict[str, Any]:
+    """Messages raw (as sent, with wire bytes) and decoded (what the receiver saw),
+    side by side, with the action. The answer is never part of a trace."""
+    with session() as s:
+        e = _get(s, m.Episode, episode_id)
+        t = _trace(s, e)
+    receiver_view = next(
+        (c for c in t.get("receiver_context") or [] if c.get("role") == "user"), None
+    )
+    return {
+        "episode_id": str(episode_id),
+        "arm": t["arm"],
+        "seed": t["seed"],
+        "task": t["task"],
+        "messages": [
+            {
+                "seq": msg["seq"],
+                "raw": msg["text"],
+                "raw_bytes": msg["raw_bytes"],
+                "wire_bytes": msg["wire_bytes"],
+                "framing_bytes": msg["framing_bytes"],
+                "codec": msg["codec"],
+                "outcome": msg["outcome"],
+            }
+            for msg in t["messages"]
+        ],
+        "decoded": receiver_view.get("content") if receiver_view else None,
+        "action": t["action"],
+        "stop": t["stop"],
+    }
+
+
+@router.post("/episodes/{episode_id}/replay", dependencies=[Admin])
+def replay(episode_id: uuid.UUID) -> dict[str, Any]:
+    """Re-run the episode from its trace with scripted replies; the answer is read
+    by the evaluator's credentials, never returned."""
+    from ace.agents import FileMemoryStore
+    from ace.config import parse_config as parse
+    from ace.replay import replay_episode
+
+    ev = evaluator_engine()
+    if ev is None:
+        raise HTTPException(503, "replay needs the evaluator's database credentials")
+    with session() as s:
+        e = _get(s, m.Episode, episode_id)
+        run = _get(s, m.Run, e.run_id)
+        exp = _get(s, m.Experiment, run.experiment_id)
+        if e.trace_artifact_hash is None:
+            raise HTTPException(404, "this episode has no stored trace")
+        trace_hash, config, task_id = e.trace_artifact_hash, parse(exp.config), e.task_id
+    with Session(ev) as es:
+        answer = es.scalar(select(m.TaskAnswer.answer).where(m.TaskAnswer.task_id == task_id))
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        r = asyncio.run(
+            replay_episode(
+                config,
+                trace_hash,
+                store=DbStore(owner_engine()),
+                memory=FileMemoryStore(Path(tmp)),
+                answer=answer or {},
+            )
+        )
+    return {
+        "episode_id": str(episode_id),
+        "faithful": r.faithful,
+        "messages_match": r.messages_match,
+        "action_match": r.action_match,
+    }
+
+
+@router.get("/populations/{population_id}/lineage", dependencies=[Admin])
+def lineage(population_id: uuid.UUID) -> dict[str, Any]:
+    """Every version with its parent, status and evaluation decisions."""
+    with session() as s:
+        _get(s, m.Population, population_id)
+        versions = list(
+            s.scalars(
+                select(m.ProtocolVersion)
+                .where(m.ProtocolVersion.population_id == population_id)
+                .order_by(m.ProtocolVersion.created_at)
+            )
+        )
+        active = Registry(s, DbStore(owner_engine())).active(population_id)
+        evals = {
+            ev.protocol_version_id: ev.decision
+            for ev in s.scalars(
+                select(m.Evaluation).where(
+                    m.Evaluation.protocol_version_id.in_([v.id for v in versions])
+                )
+            )
+        }
+        return {
+            "active": str(active) if active else None,
+            "versions": [
+                {
+                    "id": str(v.id),
+                    "version": v.version_hash,
+                    "parent": str(v.parent_id) if v.parent_id else None,
+                    "status": v.status,
+                    "rationale": v.rationale,
+                    "decision": evals.get(v.id),
+                    "created_at": v.created_at.isoformat(),
+                }
+                for v in versions
+            ],
+        }
+
+
+@router.get("/protocols/{version_id}", dependencies=[Admin])
+def protocol(version_id: uuid.UUID) -> dict[str, Any]:
+    """A version's source and its unified diff against its parent."""
+    with session() as s:
+        v = _get(s, m.ProtocolVersion, version_id)
+        store = DbStore(owner_engine())
+        try:
+            source = store.get(v.source_artifact_hash).decode()
+            parent = (
+                store.get(_get(s, m.ProtocolVersion, v.parent_id).source_artifact_hash).decode()
+                if v.parent_id
+                else ""
+            )
+        except ArtifactError:
+            raise HTTPException(404, "the source artifact is not in the durable store") from None
+        diff = "".join(
+            difflib.unified_diff(
+                parent.splitlines(keepends=True),
+                source.splitlines(keepends=True),
+                "parent",
+                v.version_hash[:12],
+            )
+        )
+        return {
+            "id": str(v.id),
+            "version": v.version_hash,
+            "status": v.status,
+            "rationale": v.rationale,
+            "source": source,
+            "diff": diff,
+        }
+
+
+@router.get("/evaluations", dependencies=[EvaluatorOrAdmin])
+def evaluations(population_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Evaluation records with their evidence: evaluator and operators only."""
+    with session() as s:
+        rows = s.execute(
+            select(m.Evaluation, m.ProtocolVersion.version_hash)
+            .join(m.ProtocolVersion, m.ProtocolVersion.id == m.Evaluation.protocol_version_id)
+            .where(m.ProtocolVersion.population_id == population_id)
+            .order_by(m.Evaluation.created_at)
+        ).all()
+        return [
+            {
+                "id": str(ev.id),
+                "version": h,
+                "decision": ev.decision,
+                "accuracy": ev.accuracy,
+                "details": ev.details,
+            }
+            for ev, h in rows
+        ]
+
+
+@router.get("/agent/protocols/{version_hash}", dependencies=[Agent])
+def agent_protocol(version_hash: str, population_id: uuid.UUID) -> dict[str, Any]:
+    """The agent-scoped protocol view: what ``inspect_protocol`` shows, nothing of
+    evaluations, scores or answers."""
+    with session() as s:
+        v = s.scalar(
+            select(m.ProtocolVersion).where(
+                m.ProtocolVersion.population_id == population_id,
+                m.ProtocolVersion.version_hash == version_hash,
+            )
+        )
+        if v is None:
+            raise HTTPException(404, "no such protocol version in that population")
+        try:
+            source = DbStore(owner_engine()).get(v.source_artifact_hash).decode()
+        except ArtifactError:
+            raise HTTPException(404, "the source artifact is not in the durable store") from None
+        return {
+            "version": v.version_hash,
+            "status": v.status,
+            "schema": v.schema,
+            "rationale": v.rationale,
+            "source": source,
+        }

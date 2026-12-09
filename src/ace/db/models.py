@@ -21,6 +21,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -284,6 +285,17 @@ class Generation(Base):
     active_after_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
     record: Mapped[dict[str, Any]]
     stop_reason: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created()
+
+
+class ArtifactBlob(Base):
+    """An artifact's bytes (``ace.store.DbStore``). Immutable (trigger); owner only."""
+
+    __tablename__ = "artifact_blobs"
+    __table_args__ = (CheckConstraint(f"hash ~ '{SHA256_HEX}'", name="hash_is_sha256"),)
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = _created()
 
 
