@@ -2,6 +2,18 @@
 
 What the project takes as given, and when it was checked. Update an entry when it stops being true.
 
+## Reading the brief
+
+Recorded 2026-12-09, from `emergent-communication-research.md`.
+
+- The brief's stack (Go, React/TypeScript, WebAssembly, Docker Compose) is a set of defaults, not research constraints, as it says. It was replaced by ACE-ADR-1 to ACE-ADR-5.
+- "Frozen" means no weight updates of any kind: no fine-tuning, LoRA or RL. Prompting, tools and persistent memory are allowed.
+- The primary study uses sender/receiver pairs. Multi-agent collaboration and competing populations come later (milestone 7).
+- Arms are compared on identical tasks, models, budgets and seeds. A comparison that breaks this is not reported.
+- Accuracy is a hard floor relative to the baseline: an arm that saves bytes but loses accuracy beyond the configured tolerance has not improved.
+- Wire bytes count everything sent: framing, version headers, dictionaries, state and negotiation, amortized over the messages that use them.
+- The core success criterion is a platform that tests the hypothesis fairly. A null result (no protocol beats the baselines) is a valid outcome.
+
 ## Model gateway
 
 Checked 2026-12-09.
