@@ -26,7 +26,7 @@ from typing import Literal
 from ace.config import Arm
 
 ProbeKind = Literal["corrupt", "version_mismatch"]
-VERSIONED = (Arm.C, Arm.E, Arm.F)
+VERSIONED = (Arm.C, Arm.E, Arm.F, Arm.G)
 
 
 @dataclass(frozen=True)

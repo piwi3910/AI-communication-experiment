@@ -42,7 +42,7 @@ def protocol_descriptor(
         return {"arm": "control", "channel": "none"}
     if arm is Arm.D:
         return {"arm": "D", "channel": "text", "envelope": ENVELOPE_VERSION, "memory": "notes"}
-    if arm in (Arm.E, Arm.F):
+    if arm in (Arm.E, Arm.F, Arm.G):
         return {"arm": str(arm), "channel": "agent-codec", "protocol_hash": version_hash}
     if arm in (Arm.A, Arm.B):
         d: dict[str, Any] = {"arm": str(arm), "channel": "text", "envelope": ENVELOPE_VERSION}

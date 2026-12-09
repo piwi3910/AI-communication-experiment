@@ -344,3 +344,69 @@ def test_llm_agents_evolve_a_protocol_through_the_tools(lab: Lab, tmp_path: Path
         assert Registry(s, lab.store).active(lab.population) == lab.version(promoted).id
         n = s.scalar(select(m.Negotiation.traffic_bytes))
     assert n and n > len("lossless on my tests")
+
+
+def test_competing_populations_are_isolated_and_the_winner_migrates_with_its_bytes(
+    lab: Lab,
+) -> None:
+    """Arm G (ace.competition): population 1 evolves; population 2, isolated, has
+    nothing promoted. Settling ranks p1 first, proposes its protocol to p2 (recorded
+    as a migration with its bytes) and p2's evaluator decides."""
+    from ace.competition import settle
+    from ace.config import load_config
+
+    lab.evolve(lab.trials(), Evolution(max_generations=6, plateau_generations=2))
+    with Session(lab.engine) as s, s.begin():
+        exp = s.scalar(select(m.Population.experiment_id).where(m.Population.id == lab.population))
+        p2 = uuid.uuid4()
+        s.add(m.Population(id=p2, experiment_id=exp, name="p2"))
+        s.flush()
+        p2_agent = uuid.uuid4()
+        s.add(m.Agent(id=p2_agent, population_id=p2, role="sender", model="scripted"))
+    winner_version = None
+    with Session(lab.engine) as s:
+        winner_version = Registry(s, lab.store).active(lab.population)
+        winner_hash = s.get_one(m.ProtocolVersion, winner_version).version_hash
+    assert winner_version is not None
+    # isolation: an agent of p2 cannot see or test p1's versions
+    p2_tools = AgentTools(
+        AgentContext(p2_agent, p2, lab.episode), lab.owner, lab.store, lab.runner, role="ace_agent"
+    )
+    with pytest.raises(Exception, match=r"not found|population|unknown"):
+        p2_tools.inspect_protocol(winner_hash)
+
+    config = load_config(Path(__file__).parents[2] / "examples" / "mock-baselines.yaml")
+    out = settle(
+        config,
+        [(lab.population, lab.ids["validation"]), (p2, lab.ids["validation"])],
+        run_id=lab.run,
+        owner=lab.owner,
+        evaluator=lab.evaluator,
+        store=lab.store,
+        runner=lab.runner,
+        migration=True,
+    )
+    assert out["winner"] == str(lab.population)
+    assert [x["name"] for x in out["populations"]] == ["p", "p2"]
+    assert out["populations"][1]["active"] is None
+    (mig,) = out["migrations"]
+    assert mig["to_population"] == str(p2) and mig["bytes"] > 0
+    assert out["migration_bytes"] == mig["bytes"]
+    assert out["protocol"].version_hash == winner_hash
+    with Session(lab.engine) as s:
+        copy = s.get_one(m.ProtocolVersion, uuid.UUID(mig["version"]))
+        assert copy.population_id == p2 and copy.version_hash == winner_hash
+        event = s.scalars(
+            select(m.ProtocolEvent).where(
+                m.ProtocolEvent.protocol_version_id == copy.id, m.ProtocolEvent.kind == "migrated"
+            )
+        ).one()
+        assert event.details["bytes"] == mig["bytes"]
+        assert event.details["from_population"] == str(lab.population)
+        # the target's evaluator decided; p2's agents never activated anything themselves
+        decision = s.scalar(
+            select(m.Evaluation.decision).where(m.Evaluation.protocol_version_id == copy.id)
+        )
+        assert decision == mig["decision"]
+        if decision == "promote":
+            assert Registry(s, lab.store).active(p2) == copy.id

@@ -147,3 +147,37 @@ def test_a_receiver_on_another_version_decodes_with_it(pool: SandboxPool, tmp_pa
     assert r.probe is not None and r.messages
     # the interning frame is not reference JSON: the older receiver cannot read it
     assert r.probe["undecodable"] and r.probe["error"].startswith("E_")
+
+
+def test_arm_g_charges_its_migrated_bytes_once(pool: SandboxPool, tmp_path: Path) -> None:
+    """Arm G plays the winning protocol; the bytes spent migrating it between
+    populations (``Protocol.setup_bytes``) are setup, charged on the first message."""
+    import dataclasses
+
+    cfg = config()
+    data = cfg.resolved()
+    data["arms"] = ["E", "G"]
+    cfg = parse_config(data)
+    migrated = dataclasses.replace(proto(REFERENCE), setup_bytes=1234)
+    entries = [ArmEntry("E", Arm.E, cfg, proto(REFERENCE)), ArmEntry("G", Arm.G, cfg, migrated)]
+    result = asyncio.run(
+        run_matched(
+            entries,
+            store=FileStore(tmp_path / "a"),
+            memory=FileMemoryStore(tmp_path / "m"),
+            limit=3,
+            runner=CodecRunner(pool),
+        )
+    )
+    for seed in cfg.seeds:
+        e = [o for o in result.outcomes if o.label == "E" and o.seed == seed]
+        g = [o for o in result.outcomes if o.label == "G" and o.seed == seed]
+        assert [o.wire_bytes for o in g] == [o.wire_bytes for o in e]  # same protocol
+        assert g[0].amortized_bytes - g[0].wire_bytes == 1234
+        assert all(o.amortized_bytes == o.wire_bytes for o in g[1:])
+
+
+def test_arm_g_is_stateless_like_e() -> None:
+    cfg = config()
+    with pytest.raises(MismatchError, match="stateless"):
+        check_matched([ArmEntry("G", Arm.G, cfg, proto(INTERNING))])

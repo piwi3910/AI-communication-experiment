@@ -42,8 +42,8 @@ def test_an_arm_may_differ_in_its_own_settings() -> None:
     check_matched(entries_for(config()))  # includes C with and without zstd
 
 
-def test_unavailable_arms_and_repeated_labels_are_refused() -> None:
-    with pytest.raises(MismatchError, match="not available"):
+def test_protocol_less_codec_arms_and_repeated_labels_are_refused() -> None:
+    with pytest.raises(MismatchError, match="need a protocol"):
         check_matched([ArmEntry("G", Arm.G, config())])
     with pytest.raises(MismatchError, match="repeat"):
         check_matched([ArmEntry("A", Arm.A, config()), ArmEntry("A", Arm.A, config())])

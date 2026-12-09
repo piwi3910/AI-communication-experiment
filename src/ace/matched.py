@@ -79,9 +79,9 @@ def check_matched(entries: list[ArmEntry]) -> None:
         raise MismatchError(f"arms not available yet: {', '.join(unsupported)}")
     for e in entries:
         if (e.arm in CODEC_ARMS) != (e.protocol is not None):
-            raise MismatchError(f"arm {e.label}: arms E and F, and only they, need a protocol")
-        if e.arm is Arm.E and e.protocol is not None and e.protocol.stateful:
-            raise MismatchError(f"arm {e.label}: arm E evolves stateless codecs only")
+            raise MismatchError(f"arm {e.label}: arms E, F and G, and only they, need a protocol")
+        if e.arm in (Arm.E, Arm.G) and e.protocol is not None and e.protocol.stateful:
+            raise MismatchError(f"arm {e.label}: arms E and G evolve stateless codecs only")
     ref = entries[0]
     ref_data = ref.config.resolved()
     for e in entries[1:]:

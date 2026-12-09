@@ -250,6 +250,7 @@ PROTOCOL_EVENTS = (
     "activated",
     "rolled_back",
     "rejected",
+    "migrated",
 )
 
 

@@ -48,3 +48,4 @@ These apply to every comparison the platform reports (`ace report`, the dashboar
   The run's `resumed` event records what was kept.
 
 - **Probes are synthetic channel faults.** Corruption flips uniformly random bytes and a version mismatch swaps one decoder. Real channels fail in other ways (bursts, truncation, reordering), so these probes measure sensitivity, not field reliability.
+- **Arm G is a small competition.** Populations evolve one after another inside one run, all with the same model (qwen3.6, the only one available), so the run budget covers every population and they differ only by memory scope and stochastic sampling. The winner is chosen by the evaluator's record of each population's promoted version: validation accuracy, then mean wire bytes. A population that promoted nothing cannot win. Migration copies only the winner's protocol, never its agents' memory. Its bytes (source plus dictionary, per target population) are charged to arm G as setup.
