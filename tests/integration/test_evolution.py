@@ -457,6 +457,23 @@ def test_a_kept_population_recovers_its_validation_tasks(lab: Lab) -> None:
         assert validation_ids(s, empty) == []
     assert ids and set(ids) <= set(lab.ids["validation"])
     assert not set(ids) & set(lab.ids["test"])
+    # a later evaluation that ran no trials (refused, quarantined) is passed over
+    with Session(lab.evaluator_engine) as s, s.begin():
+        version = s.scalars(
+            select(m.ProtocolVersion.id).where(m.ProtocolVersion.population_id == lab.population)
+        ).first()
+        s.add(
+            m.Evaluation(
+                id=uuid.uuid4(),
+                protocol_version_id=version,
+                run_id=lab.run,
+                split="validation",
+                decision="reject",
+                details={"reasons": ["rejected in negotiation"]},
+            )
+        )
+    with Session(lab.engine) as s:
+        assert validation_ids(s, lab.population) == ids
 
 
 def test_settling_again_after_an_interruption_records_the_migration_once(lab: Lab) -> None:

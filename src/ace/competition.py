@@ -123,14 +123,17 @@ def compete(
 def validation_ids(s: Any, population_id: uuid.UUID) -> list[uuid.UUID]:
     """The validation tasks the evaluator used for a population, from the outcomes
     its evaluations recorded (for a population evolved before an interruption)."""
-    ev = s.scalars(
+    evaluations = s.scalars(
         select(m.Evaluation)
         .join(m.ProtocolVersion, m.ProtocolVersion.id == m.Evaluation.protocol_version_id)
         .where(m.ProtocolVersion.population_id == population_id)
         .order_by(m.Evaluation.created_at.desc())
-    ).first()
-    outcomes = ((ev.details if ev else {}).get("outcomes") or {}).get("candidate") or []
-    return [uuid.UUID(o["task_id"]) for o in outcomes]
+    )
+    for ev in evaluations:  # some (refused, quarantined) ran no trials
+        outcomes = ((ev.details or {}).get("outcomes") or {}).get("candidate") or []
+        if outcomes:
+            return list(dict.fromkeys(uuid.UUID(o["task_id"]) for o in outcomes))
+    return []
 
 
 def settle(
