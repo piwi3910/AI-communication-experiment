@@ -211,6 +211,7 @@ PROTOCOL_EVENTS = (
     "tested",
     "failed",
     "negotiated",
+    "promotion_requested",
     "evaluated",
     "activated",
     "rolled_back",
@@ -229,7 +230,7 @@ class ProtocolEvent(Base):
     seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), unique=True)
     """Insertion order: events of one transaction share a timestamp, never a seq."""
     protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
-    kind: Mapped[str] = mapped_column(String(16))
+    kind: Mapped[str] = mapped_column(String(24))
     actor: Mapped[str] = mapped_column(String(64))
     details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = _created()
@@ -245,6 +246,19 @@ class ActiveProtocol(Base):
     population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"), primary_key=True)
     protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
     activated_at: Mapped[datetime] = _created()
+
+
+class ApprovedFeedback(Base):
+    """Aggregates the evaluator releases to a population. Only the evaluator writes
+    them (trigger); they never hold answers or per-task outcomes."""
+
+    __tablename__ = "approved_feedback"
+
+    id: Mapped[uuid.UUID] = _id()
+    population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"))
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True))
+    aggregates: Mapped[dict[str, Any]]
+    created_at: Mapped[datetime] = _created()
 
 
 class Episode(Base):

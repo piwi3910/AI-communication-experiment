@@ -57,7 +57,7 @@ class Registry:
         self.store = store
         self.actor = actor
 
-    def _artifact(self, data: bytes, media_type: str) -> str:
+    def artifact(self, data: bytes, media_type: str) -> str:
         digest = self.store.put(data)
         self.session.execute(
             insert(m.Artifact)
@@ -110,9 +110,9 @@ class Registry:
             parent_id=parent_id,
             version_hash=digest,
             abi_version=ABI_VERSION,
-            source_artifact_hash=self._artifact(source.encode(), "text/x-python; charset=utf-8"),
+            source_artifact_hash=self.artifact(source.encode(), "text/x-python; charset=utf-8"),
             dictionary_artifact_hash=(
-                self._artifact(dictionary, "application/octet-stream") if dictionary else None
+                self.artifact(dictionary, "application/octet-stream") if dictionary else None
             ),
             schema=schema,
             rationale=rationale,

@@ -23,7 +23,10 @@ AGENT_ALLOWED_READ = {
     "protocol_events",
     "active_protocols",
     "populations",
+    "approved_feedback",
 }
+# Column grants only: an agent may see who is in its population, nothing else.
+AGENT_ALLOWED_COLUMNS = {("agents", "id"), ("agents", "population_id"), ("agents", "role")}
 
 
 @pytest.fixture
@@ -129,6 +132,19 @@ def test_agent_privileges_are_exactly_the_allow_list(seeded: Engine) -> None:
             )
         )
     assert readable == AGENT_ALLOWED_READ
+    with seeded.connect() as c:
+        columns = {
+            tuple(r)
+            for r in c.execute(
+                text(
+                    "select table_name, column_name from information_schema.column_privileges "
+                    "where grantee = 'ace_agent' and privilege_type = 'SELECT' "
+                    "and table_schema = current_schema() and table_name <> all(:tables)"
+                ),
+                {"tables": list(AGENT_ALLOWED_READ)},
+            )
+        }
+    assert columns == AGENT_ALLOWED_COLUMNS
     assert writable == set()
 
 
