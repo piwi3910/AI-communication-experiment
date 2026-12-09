@@ -41,6 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
     matched.add_argument("--no-db", action="store_true", help="do not record to PostgreSQL")
     runtime = sub.add_parser("runtime", help="manage the pinned WASI runtime codecs run in")
     runtime.add_argument("action", choices=["fetch", "path"])
+
+    check = sub.add_parser("check", help="check that the gateway and every configured model answer")
+    check.add_argument("config", type=Path, help="experiment config (YAML)")
+    for p in (run, matched):
+        p.add_argument("--skip-check", action="store_true", help="do not check the models first")
     return parser
 
 
@@ -70,6 +75,8 @@ def _matched(args: argparse.Namespace) -> int:
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    if not _preflight(config, args):
+        return 3
     store = FileStore(args.out / "artifacts")
     done: list[tuple[ArmEntry, SplitTask, EpisodeResult]] = []
     matched_id = uuid.uuid4().hex[:12]
@@ -133,6 +140,32 @@ def _record_matched(config: Any, store: Any, done: list[Any]) -> dict[str, str |
     return {"database": f"experiment {experiment}", "score": score}
 
 
+def _preflight(config: Any, args: argparse.Namespace) -> bool:
+    """Run the connectivity check unless skipped; print failures. True to proceed."""
+    if getattr(args, "skip_check", False) or all(m.kind == "mock" for m in config.models.values()):
+        return True
+    from ace.connectivity import check, report
+
+    result = report(check(config))
+    if not result["ok"]:
+        print(json.dumps(result, indent=2), file=sys.stderr)
+        print("connectivity check failed; fix it or pass --skip-check", file=sys.stderr)
+    return bool(result["ok"])
+
+
+def _check(args: argparse.Namespace) -> int:
+    from ace.connectivity import check, report
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as e:
+        print(e, file=sys.stderr)
+        return 2
+    result = report(check(config))
+    print(json.dumps(result, indent=2))
+    return 0 if result["ok"] else 1
+
+
 def _run(args: argparse.Namespace) -> int:
     from ace.agents import FileMemoryStore
     from ace.episode import run_episode
@@ -144,6 +177,8 @@ def _run(args: argparse.Namespace) -> int:
     except ConfigError as e:
         print(e, file=sys.stderr)
         return 2
+    if not _preflight(config, args):
+        return 3
     seed = args.seed if args.seed is not None else config.seeds[0]
     store = FileStore(args.out / "artifacts")
     memory = FileMemoryStore(args.out / "memory")
@@ -191,5 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _matched(args)
     if args.command == "runtime":
         return _runtime(args)
+    if args.command == "check":
+        return _check(args)
     build_parser().print_help()
     return 0
