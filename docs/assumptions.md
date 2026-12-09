@@ -1,0 +1,30 @@
+# Assumptions
+
+What the project takes as given, and when it was checked. Update an entry when it stops being true.
+
+## Model gateway
+
+Checked 2026-12-09.
+
+- Models are reached only through the fastllm proxy's OpenAI-compatible gateway at `http://192.168.10.125/v1` (ACE-ADR-4). `fastllm.kw.watteel.lab` is the proxy's admin API, not the gateway.
+- The experiment has its own fastllm principal, `ai-communication-experiment`. It is a service account with the `local-models` role, which grants only the local models, never a paid remote one. Its budget is 20,000,000 tokens per weekly window.
+- Its key, named `ai-communication-experiment`, expires one year after 2026-12-09. It is stored in the macOS keychain, never in the repository. Load it into the environment with:
+
+  ```sh
+  export FASTLLM_API_KEY="$(security find-generic-password -s fastllm -a ai-communication-experiment -w)"
+  ```
+
+## Models served
+
+`GET /v1/models` with the experiment's key, 2026-12-09:
+
+| Gateway id        | Serves                         | Quantization | Context      | Status on 2026-12-09                                                           |
+| ----------------- | ------------------------------ | ------------ | ------------ | ------------------------------------------------------------------------------ |
+| `qwen3-6-35b-a3b` | `nvidia/Qwen3.6-35B-A3B-NVFP4` | NVFP4        | 262,144      | Answers. It is a reasoning model: 132 of 136 completion tokens were reasoning. |
+| `qwen3.5-9b`      | not reported                   | not reported | not reported | Listed but refused with 503 `model_unavailable`: no target serving.            |
+| `bge-m3`, `embed` | bge-m3 embeddings              | not reported | 8,192        | Not a chat model.                                                              |
+
+## Risks
+
+- **Milestone 5 has one working chat model.** Only `qwen3-6-35b-a3b` answers. Cross-model transfer (M7) and any arm that needs two different model families depend on `qwen3.5-9b` serving again, or on another model being granted to the experiment's principal.
+- **Reasoning tokens dominate output.** The 35B model spends most completion tokens on reasoning. Token metrics must record reasoning tokens separately from message tokens, or wire-traffic savings will be swamped by reasoning cost.
