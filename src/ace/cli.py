@@ -39,6 +39,13 @@ def build_parser() -> argparse.ArgumentParser:
     matched.add_argument("--limit", type=int, help="run only the first N tasks of the split")
     matched.add_argument("--out", type=Path, default=Path(".ace"))
     matched.add_argument("--no-db", action="store_true", help="do not record to PostgreSQL")
+    matched.add_argument(
+        "--protocol",
+        action="append",
+        default=[],
+        metavar="ARM=FILE",
+        help="codec source for arm E or F (repeatable), e.g. E=codec.py",
+    )
     runtime = sub.add_parser("runtime", help="manage the pinned WASI runtime codecs run in")
     runtime.add_argument("action", choices=["fetch", "path"])
 
@@ -83,7 +90,7 @@ def _matched(args: argparse.Namespace) -> int:
     try:
         result = asyncio.run(
             run_matched(
-                entries_for(config),
+                entries_for(config, protocols=_protocols(args.protocol)),
                 store=store,
                 memory=FileMemoryStore(args.out / "memory"),
                 split=args.split,
@@ -152,6 +159,20 @@ def _preflight(config: Any, args: argparse.Namespace) -> bool:
         print(json.dumps(result, indent=2), file=sys.stderr)
         print("connectivity check failed; fix it or pass --skip-check", file=sys.stderr)
     return bool(result["ok"])
+
+
+def _protocols(specs: list[str]) -> dict[Arm, Any]:
+    """``ARM=FILE`` pairs: a codec source file per evolving arm, hashed like the
+    registry hashes a version."""
+    from ace.codecs.session import Protocol
+    from ace.registry import version_hash
+
+    out: dict[Arm, Any] = {}
+    for spec in specs:
+        arm, _, path = spec.partition("=")
+        source = Path(path).read_text()
+        out[Arm(arm)] = Protocol(version_hash(source, {}, None), source)
+    return out
 
 
 def _check(args: argparse.Namespace) -> int:
