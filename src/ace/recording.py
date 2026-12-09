@@ -17,6 +17,7 @@ from typing import Any
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ace.accounting import ledger
 from ace.config import ExperimentConfig, new_experiment, new_run
 from ace.db import models as m
 from ace.episode import EpisodeResult
@@ -274,5 +275,17 @@ def _write_episode(
     metrics.append(
         _metric(run_id, episode_id, "rejected_sends", len(result.rejected), "count", "measured")
     )
+    bytes_ = ledger(result.messages)
+    for name, value in (
+        ("raw", bytes_.raw),
+        ("framing", bytes_.framing),
+        ("body", bytes_.body),
+        ("wire", bytes_.wire),
+        ("dictionary", bytes_.dictionary),
+        ("setup", bytes_.setup),
+        ("negotiation", bytes_.negotiation),
+        ("amortized_total", bytes_.amortized_total),
+    ):
+        metrics.append(_metric(run_id, episode_id, f"bytes.{name}", value, "bytes", "measured"))
     session.add_all(metrics)
     session.flush()

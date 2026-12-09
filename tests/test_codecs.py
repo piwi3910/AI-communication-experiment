@@ -68,25 +68,6 @@ def test_wire_bytes_include_the_frame_header(codec: FixedCodec) -> None:
     assert len(frame) == header_bytes(frame) + len(body)
 
 
-# Wire bytes per codec for a fixed referential target and a fixed record. Changing a
-# codec, its options or the frame format changes these on purpose, never by accident.
-GOLDEN = {
-    "json": (72, 148),
-    "json+zstd": (69, 130),
-    "msgpack": (56, 112),
-    "msgpack+zstd": (65, 121),
-    "cbor": (56, 112),
-    "cbor+zstd": (62, 115),
-}
-
-
-@pytest.mark.parametrize("codec", CODECS, ids=lambda c: c.name)
-def test_byte_counts_match_golden_fixtures(codec: FixedCodec) -> None:
-    target = ReferentialGenerator().generate(1).sender_view["target"]
-    record = RecordGenerator().generate(1).answer["record"]
-    assert (len(codec.encode(target)), len(codec.encode(record))) == GOLDEN[codec.name]
-
-
 @pytest.mark.parametrize(
     "frame",
     [

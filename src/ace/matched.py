@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from ace.accounting import ledger
 from ace.agents import FileMemoryStore
 from ace.config import Arm, ExperimentConfig, parse_config
 from ace.episode import SUPPORTED_ARMS, EpisodeResult, run_episode
@@ -85,12 +86,15 @@ class Outcome:
     messages: int
     raw_bytes: int
     wire_bytes: int
+    framing_bytes: int
+    amortized_bytes: int
     rejected_sends: int
     seconds: float
     episode_id: str
 
 
 def outcome_of(label: str, r: EpisodeResult) -> Outcome:
+    bytes_ = ledger(r.messages)
     return Outcome(
         label=label,
         arm=str(r.arm),
@@ -99,8 +103,10 @@ def outcome_of(label: str, r: EpisodeResult) -> Outcome:
         success=r.success,
         accuracy=r.score.accuracy,
         messages=len(r.messages),
-        raw_bytes=sum(m.raw_bytes for m in r.messages),
-        wire_bytes=sum(m.wire_bytes for m in r.messages),
+        raw_bytes=bytes_.raw,
+        wire_bytes=bytes_.wire,
+        framing_bytes=bytes_.framing,
+        amortized_bytes=bytes_.amortized_total,
         rejected_sends=len(r.rejected),
         seconds=r.seconds,
         episode_id=r.episode_id,
@@ -141,6 +147,8 @@ class MatchedResult:
                 ),
                 "mean_raw_bytes": statistics.fmean(o.raw_bytes for o in mine),
                 "mean_wire_bytes": statistics.fmean(o.wire_bytes for o in mine),
+                "mean_framing_bytes": statistics.fmean(o.framing_bytes for o in mine),
+                "mean_amortized_bytes": statistics.fmean(o.amortized_bytes for o in mine),
                 "rejected_sends": sum(o.rejected_sends for o in mine),
             }
             if label != ref:
