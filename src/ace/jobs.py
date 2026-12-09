@@ -137,6 +137,34 @@ def request_cancel(engine: Engine, run_id: uuid.UUID) -> str:
         return str(status)
 
 
+def request_retry(engine: Engine, run_id: uuid.UUID) -> str:
+    """Queue a failed run again (an operator's decision, e.g. after an
+    infrastructure failure). It resumes like a recovered run: recorded tasks are
+    not repeated. Its attempts start over; the previous error stays in its events."""
+    with Session(engine) as s, s.begin():
+        previous = s.execute(
+            select(Run.status, Run.error).where(Run.id == run_id).with_for_update()
+        ).one()
+        if previous.status != "failed":
+            return str(previous.status)
+        s.execute(
+            update(Run)
+            .where(Run.id == run_id)
+            .values(
+                status="pending",
+                error=None,
+                attempts=0,
+                worker_id=None,
+                heartbeat_at=None,
+                finished_at=None,
+                cancel_requested=False,
+                pause_requested=False,
+            )
+        )
+        log_event(s, run_id, "submitted", {"retry": True, "previous_error": previous.error})
+        return "pending"
+
+
 def request_pause(engine: Engine, run_id: uuid.UUID) -> str:
     """Ask a pending or running run to hold before its next unit of work."""
     return _flag(engine, run_id, pause=True)

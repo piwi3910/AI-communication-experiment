@@ -1764,7 +1764,7 @@
     },
     "/api/runs/{run_id}/{action}": {
       "post": {
-        "description": "Pause, resume or cancel a run; takes effect between episodes or generations\nand is recorded in the run's events.",
+        "description": "Pause, resume or cancel a run (takes effect between episodes or\ngenerations), or retry a failed one (it resumes without repeating recorded\ntasks). Every action is recorded in the run's events.",
         "operationId": "control_api_runs__run_id___action__post",
         "parameters": [
           {
@@ -1782,7 +1782,7 @@
             "name": "action",
             "required": true,
             "schema": {
-              "enum": ["pause", "resume", "cancel"],
+              "enum": ["pause", "resume", "cancel", "retry"],
               "title": "Action",
               "type": "string"
             }
