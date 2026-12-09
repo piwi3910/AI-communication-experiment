@@ -57,6 +57,7 @@ def evolve_arm(
     run_id: uuid.UUID | None = None,
     checkpoint: Callable[[], None] | None = None,
     seed: int | None = None,
+    population_name: str | None = None,
 ) -> dict[str, Any]:
     """Evolve one arm's protocol. Creates its own experiment and run unless given
     those of a launched run (``ace.launch``), whose generations then show live."""
@@ -81,7 +82,8 @@ def evolve_arm(
         population = m.Population(
             id=uuid.uuid4(),
             experiment_id=exp.id,
-            name=f"{arm}/seed-{seed}" + ("/evolution" if experiment_id else ""),
+            name=population_name
+            or (f"{arm}/seed-{seed}" + ("/evolution" if experiment_id else "")),
         )
         s.add(population)
         s.flush()
@@ -138,10 +140,14 @@ def evolve_arm(
     samples = [_payload(family, st.task.sender_view) for st in splits.train[:8]]
     schema = {"family": family, "payload": "record" if family == "record" else "target"}
     memory = FileMemoryStore(out / "memory")
+    # One memory scope per population: competing populations never share memory.
+    scope = "evolve-" + "".join(
+        c if c.isalnum() or c in "._-" else "-" for c in population_name or arm
+    )
     review = Review()
     proposer = LLMProposer(
         build_adapter(config.models[config.roles.sender], seed=seed),
-        memory.for_agent(f"evolve-{arm}", "proposer"),
+        memory.for_agent(scope, "proposer"),
         arm,
         schema,
         samples,
@@ -150,7 +156,7 @@ def evolve_arm(
     )
     peer = LLMPeer(
         build_adapter(config.models[config.roles.receiver], seed=seed),
-        memory.for_agent(f"evolve-{arm}", "peer"),
+        memory.for_agent(scope, "peer"),
         str(proposer_id),
         samples,
         review,
@@ -195,6 +201,7 @@ def evolve_arm(
         "arm": arm,
         "experiment_id": str(experiment_id),
         "population_id": str(population_id),
+        "validation_task_ids": [str(t) for t in ids["validation"]],
         "stop_reason": result.stop_reason,
         "generations": [
             asdict(g) | {"active_before": str(g.active_before), "active_after": str(g.active_after)}

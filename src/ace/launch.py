@@ -170,13 +170,18 @@ async def execute(
     # Resume: a run whose worker died is requeued; it skips the tasks it recorded.
     with Session(engine) as s:
         recorded = set(s.scalars(select(m.Episode.task_id).where(m.Episode.run_id == run.id)))
+        evolved_name = (
+            f"G/p1/seed-{run.seed}"
+            if Arm(run.arm) is Arm.G
+            else f"{run.arm}/seed-{run.seed}/evolution"
+        )
         evolved_before = (
             variant is None
-            and Arm(run.arm) in (Arm.E, Arm.F)
+            and Arm(run.arm) in (Arm.E, Arm.F, Arm.G)
             and s.scalar(
                 select(m.Population.id).where(
                     m.Population.experiment_id == run.experiment_id,
-                    m.Population.name == f"{run.arm}/seed-{run.seed}/evolution",
+                    m.Population.name == evolved_name,
                 )
             )
             is not None
@@ -203,6 +208,42 @@ async def execute(
             with Session(engine) as s:
                 active, _ = _evolved(s, store, run.experiment_id, run.arm, run.seed)
             protocols = {Arm(run.arm): active}
+        elif variant is None and Arm(run.arm) is Arm.G:
+            from ace.codecs.runner import CodecRunner
+            from ace.competition import compete
+
+            agent_url = agent_database_url()
+            if agent_url is None or evaluator_url is None:
+                raise RuntimeError(
+                    "arm G needs ACE_AGENT_DATABASE_URL and ACE_EVALUATOR_DATABASE_URL"
+                )
+            outcome = await asyncio.to_thread(
+                compete,
+                config,
+                seed=run.seed,
+                experiment_id=run.experiment_id,
+                run_id=run.id,
+                owner_url=database_url(),
+                evaluator_url=evaluator_url,
+                agent_url=agent_url,
+                store=store,
+                runner=CodecRunner(),
+                out=Path(tmp),
+                checkpoint=_sync_checkpoint(token),
+            )
+            protocols = {
+                Arm.G: dataclasses.replace(
+                    outcome["protocol"], setup_bytes=outcome["migration_bytes"]
+                )
+            }
+            with Session(engine) as s:
+                log_event(
+                    s,
+                    run.id,
+                    "generation",
+                    {"competition": {k: v for k, v in outcome.items() if k != "protocol"}},
+                )
+                s.commit()
         elif variant is None and Arm(run.arm) in (Arm.E, Arm.F):
             from ace.codecs.runner import CodecRunner
             from ace.evolve import evolve_arm, protocols_from
@@ -450,6 +491,8 @@ def _evolved(
     from ace.registry import Registry, version_hash
 
     reference = Protocol(version_hash(REFERENCE, {}, None), REFERENCE)
+    if Arm(arm) is Arm.G:
+        return _competition_winner(s, store, experiment_id, seed, reference)
     population = s.scalar(
         select(m.Population.id).where(
             m.Population.experiment_id == experiment_id,
@@ -468,6 +511,41 @@ def _evolved(
         return current, reference
     parent = s.get_one(m.ProtocolVersion, v.parent_id)
     return current, Protocol(parent.version_hash, reg.source(parent.id))
+
+
+def _competition_winner(
+    s: Session, store: Any, experiment_id: uuid.UUID, seed: int, reference: Any
+) -> tuple[Any, Any]:
+    """Arm G after an interruption or for a variant: the best active protocol across
+    the seed's populations (as ``ace.competition`` ranks them), with the migrated
+    bytes already spent as its setup cost; the previous version is the reference."""
+    from ace.codecs.session import Protocol
+    from ace.competition import _score
+    from ace.registry import Registry
+
+    pops = list(
+        s.scalars(
+            select(m.Population.id).where(
+                m.Population.experiment_id == experiment_id,
+                m.Population.name.like(f"G/p%/seed-{seed}"),
+            )
+        )
+    )
+    reg = Registry(s, store)
+    actives = [a for a in (reg.active(p) for p in pops) if a is not None]
+    if not actives:
+        return reference, reference
+    best = max(actives, key=lambda a: _score(s, a))
+    migrated = s.scalars(
+        select(m.ProtocolEvent.details)
+        .join(m.ProtocolVersion, m.ProtocolVersion.id == m.ProtocolEvent.protocol_version_id)
+        .where(m.ProtocolVersion.population_id.in_(pops), m.ProtocolEvent.kind == "migrated")
+    ).all()
+    v = s.get_one(m.ProtocolVersion, best)
+    protocol = Protocol(
+        v.version_hash, reg.source(best), setup_bytes=sum(int(d["bytes"]) for d in migrated)
+    )
+    return protocol, reference
 
 
 def launch_variants(

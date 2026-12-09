@@ -38,6 +38,9 @@ class Protocol:
     source: str
     schema: dict[str, Any] = field(default_factory=dict)
     dictionary: bytes = b""
+    setup_bytes: int = 0
+    """One-time bytes spent to put this protocol in place (arm G: the migrated
+    protocols), charged to the session's first message as setup."""
 
     @property
     def stateful(self) -> bool:
@@ -57,6 +60,8 @@ class Delivery:
     """One-time bytes charged to this message: the session's initial state and
     dictionary on its first message, 0 afterwards."""
     fuel_used: int | None
+    setup_bytes: int = 0
+    """``Protocol.setup_bytes`` on the session's first message, 0 afterwards."""
     error: str | None = None
     """Set when a probed receiver could not decode (``ace.probes``); ``decoded`` is
     then None."""
@@ -113,9 +118,10 @@ class ProtocolSession:
             self._sender_state, self._receiver_state = enc["state"], dec["state"]
         wire, framing = frame(self.protocol.version_hash, body)
         charged = self._setup_bytes if self.messages == 0 else 0
+        setup = self.protocol.setup_bytes if self.messages == 0 else 0
         self.messages += 1
         fuel = (enc.get("_fuel") or 0) + (dec.get("_fuel") or 0)
-        return Delivery(wire, framing, dec["payload"], charged, fuel)
+        return Delivery(wire, framing, dec["payload"], charged, fuel, setup_bytes=setup)
 
     def send_probed(
         self,
@@ -150,18 +156,27 @@ class ProtocolSession:
                 dec_op["state"] = self._mismatch_state
         wire, framing = frame(self.protocol.version_hash, body)
         charged = self._setup_bytes if self.messages == 0 else 0
+        setup = self.protocol.setup_bytes if self.messages == 0 else 0
         self.messages += 1
         try:
             dec = self._one(dec_op, rx.source)
         except CodecFailure as e:
-            return Delivery(wire, framing, {}, charged, enc.get("_fuel"), f"{e.code}: {e.message}")
+            return Delivery(
+                wire,
+                framing,
+                {},
+                charged,
+                enc.get("_fuel"),
+                setup_bytes=setup,
+                error=f"{e.code}: {e.message}",
+            )
         if rx.stateful:
             if receiver is None:
                 self._receiver_state = dec["state"]
             else:
                 self._mismatch_state = dec["state"]
         fuel = (enc.get("_fuel") or 0) + (dec.get("_fuel") or 0)
-        return Delivery(wire, framing, dec["payload"], charged, fuel)
+        return Delivery(wire, framing, dec["payload"], charged, fuel, setup_bytes=setup)
 
     @property
     def state_bytes(self) -> int:

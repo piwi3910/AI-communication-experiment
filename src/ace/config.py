@@ -109,9 +109,20 @@ class ArmCSettings(_Strict):
     zstd_level: int = Field(default=19, ge=1, le=22)
 
 
+class ArmGSettings(_Strict):
+    """Arm G: populations that evolve protocols independently, then compete."""
+
+    populations: int = Field(default=2, ge=2, le=4)
+    migration: bool = False
+    """After evolving, propose the winner's protocol to every other population; each
+    population's evaluator decides whether to adopt it. Migrated bytes are counted."""
+
+
 class ArmSettings(_Strict):
     B: ArmBSettings = ArmBSettings()
     C: ArmCSettings = ArmCSettings()
+    G: ArmGSettings | None = None
+    """Defaults apply when arm G runs without settings."""
 
 
 Objective = Literal["wire_bytes", "tokens", "latency_seconds", "cost"]
@@ -191,8 +202,12 @@ class ExperimentConfig(_Strict):
         return self
 
     def resolved(self) -> dict[str, Any]:
-        """The config with every default filled in, as plain JSON data."""
-        return self.model_dump(mode="json")
+        """The config with every default filled in, as plain JSON data. Arm G's
+        settings appear only when set, so configs without them keep their hash."""
+        data = self.model_dump(mode="json")
+        if data["arm_settings"].get("G") is None:
+            del data["arm_settings"]["G"]
+        return data
 
     def config_hash(self) -> str:
         """SHA-256 of the canonical JSON of the resolved config."""

@@ -37,8 +37,10 @@ from ace.store import ArtifactStore
 from ace.tasks import RecordGenerator, ReferentialGenerator, Task
 
 ENVELOPE_VERSION = 1
-SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C, Arm.D, Arm.E, Arm.F)
-CODEC_ARMS = (Arm.E, Arm.F)
+SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C, Arm.D, Arm.E, Arm.F, Arm.G)
+CODEC_ARMS = (Arm.E, Arm.F, Arm.G)
+"""Arms that talk through an evolved codec in the sandbox. G: the protocol that won
+the competition between populations (``ace.competition``)."""
 MAX_NOTES_BYTES = 2048
 
 SEND = ToolSpec(
@@ -519,6 +521,8 @@ async def _run_episode(
             )
             if d.dictionary_bytes:
                 one_time["dictionary"] = d.dictionary_bytes
+            if d.setup_bytes:
+                one_time["setup"] = d.setup_bytes
             delivered["message"] = d.decoded if d.error is None else undecodable(d.error)
             return ToolOutcome(json.dumps({"delivered": True}), end_turn=True)
         try:
