@@ -185,7 +185,11 @@ def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[s
         e = _get(s, m.Experiment, experiment_id)
         seeds = e.config.get("seeds")
         rows = analysis.episode_rows(s, experiment_id)
-    return {"arms": analysis.summaries_json(analysis.summarize(rows, reference, seeds))}
+    return {
+        "arms": analysis.summaries_json(analysis.summarize(rows, reference, seeds)),
+        "generalization": analysis.generalization(rows),
+        "robustness": analysis.robustness(rows, seeds),
+    }
 
 
 @router.get(
@@ -541,3 +545,35 @@ async def experiment_events(experiment_id: uuid.UUID, interval: float = 1.0) -> 
     return StreamingResponse(
         stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
     )
+
+
+class VariantsIn(BaseModel):
+    labels: list[str] | None = None
+    probes: list[str] = []
+    """``corrupt:<rate>`` or ``version_mismatch``."""
+    final_test: bool = False
+    limit: int | None = None
+
+
+@router.post("/experiments/{experiment_id}/variants", dependencies=[Admin], status_code=201)
+def variants(experiment_id: uuid.UUID, body: VariantsIn) -> dict[str, Any]:
+    """Queue probe and final-test variants of the experiment's finished runs
+    (``ace.launch.launch_variants``). The final test freezes the base runs."""
+    from ace.launch import launch_variants
+    from ace.probes import Probe
+
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+    try:
+        probes = [Probe.parse(p) for p in body.probes]
+        runs = launch_variants(
+            owner_engine(),
+            experiment_id,
+            labels=body.labels,
+            probes=probes,
+            final_test=body.final_test,
+            limit=body.limit,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    return {"runs": [str(r) for r in runs]}

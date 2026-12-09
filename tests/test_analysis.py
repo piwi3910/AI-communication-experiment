@@ -168,3 +168,44 @@ def test_every_reported_difference_carries_an_interval() -> None:
         cells = [c.strip() for c in line.strip("|").split("|")]
         assert cells[4].startswith("[") or cells[4].startswith("n/a"), line  # pair CI
         assert cells[5].startswith("[") or cells[5].startswith("n/a"), line  # seed CI
+
+
+def _variant(row: dict[str, Any], label: str, **kw: Any) -> dict[str, Any]:
+    return dict(row, label=label, run_id=f"{label}-run", **kw)
+
+
+def test_generalization_is_reported_apart_from_the_main_table() -> None:
+    a_rows = [r for r in ROWS if r["label"] == "A"]
+    test = [
+        _variant(
+            r, "A@test", task_id=f"x{i}", held_out=i % 2 == 0, accuracy=0.5 if i % 2 == 0 else 1.0
+        )
+        for i, r in enumerate(a_rows)
+    ]
+    rows = ROWS + test
+    assert [a.label for a in analysis.summarize(rows)] == ["A", "B"]  # variants stay out
+    (g,) = analysis.generalization(rows)
+    assert g["label"] == "A" and g["validation"]["accuracy"] == 1.0
+    assert g["test_in_distribution"]["accuracy"] == 1.0 and g["test_held_out"]["accuracy"] == 0.5
+    text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows))
+    assert "## Generalization" in text and "| A |" in text.split("## Generalization")[1]
+
+
+def test_robustness_pairs_probed_episodes_with_their_clean_twins() -> None:
+    b_rows = [r for r in ROWS if r["label"] == "B"]
+    probed = [
+        _variant(
+            r,
+            "B@corrupt-0.1",
+            accuracy=r["accuracy"] - 0.25,
+            metrics={**r["metrics"], "probe.undecodable": float(i == 0)},
+        )
+        for i, r in enumerate(b_rows)
+    ]
+    rows = ROWS + probed
+    (x,) = analysis.robustness(rows)
+    assert (x["label"], x["probe"]) == ("B", "corrupt-0.1")
+    assert x["difference"]["mean"] == -0.25 and x["difference"]["pairs"] == 4
+    assert x["undecodable_rate"] == 0.25 and x["undecodable_ci"] is not None
+    text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows))
+    assert "## Robustness" in text and "| B | corrupt-0.1 |" in text

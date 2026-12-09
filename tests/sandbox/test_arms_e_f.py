@@ -113,3 +113,37 @@ def test_arms_need_the_right_protocol() -> None:
         check_matched([ArmEntry("E", Arm.E, cfg, proto(INTERNING))])
     with pytest.raises(MismatchError, match="need a protocol"):
         check_matched([ArmEntry("A", Arm.A, cfg, proto(REFERENCE))])
+
+
+def _probed(pool: SandboxPool, tmp: Path, arm: Arm, source: str, **kw):  # type: ignore[no-untyped-def]
+    return asyncio.run(
+        run_episode(
+            config(),
+            arm=arm,
+            seed=1,
+            store=FileStore(tmp / "a"),
+            memory=FileMemoryStore(tmp / "m"),
+            experiment_id="probe",
+            session=ProtocolSession(proto(source), CodecRunner(pool)),
+            **kw,
+        )
+    )
+
+
+def test_a_corrupted_codec_body_is_measured_not_hidden(pool: SandboxPool, tmp_path: Path) -> None:
+    from ace.probes import Probe
+
+    r = _probed(pool, tmp_path, Arm.E, REFERENCE, probe=Probe("corrupt", 0.5))
+    assert r.probe is not None and r.messages  # sent and counted
+    assert r.probe["undecodable"] == (r.probe["error"] is not None)
+
+
+def test_a_receiver_on_another_version_decodes_with_it(pool: SandboxPool, tmp_path: Path) -> None:
+    from ace.probes import Probe
+
+    r = _probed(
+        pool, tmp_path, Arm.F, INTERNING, probe=Probe("version_mismatch"), mismatch=proto(REFERENCE)
+    )
+    assert r.probe is not None and r.messages
+    # the interning frame is not reference JSON: the older receiver cannot read it
+    assert r.probe["undecodable"] and r.probe["error"].startswith("E_")

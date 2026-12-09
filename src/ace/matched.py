@@ -23,6 +23,7 @@ from ace.codecs.runner import CodecRunner
 from ace.codecs.session import Protocol, ProtocolSession
 from ace.config import Arm, ExperimentConfig, parse_config
 from ace.episode import CODEC_ARMS, SUPPORTED_ARMS, EpisodeResult, run_episode
+from ace.probes import Probe
 from ace.store import ArtifactStore
 from ace.tasks.splits import SplitTask, build_splits, plan_for
 
@@ -235,17 +236,23 @@ async def run_matched(
     runner: CodecRunner | None = None,
     seeds: Sequence[int] | None = None,
     checkpoint: Callable[[], Awaitable[None]] | None = None,
+    tasks: list[SplitTask] | None = None,
+    probe: Probe | None = None,
+    mismatch: Protocol | None = None,
 ) -> MatchedResult:
     """``runner`` runs arm E and F codecs in the sandbox (default: the shared pool).
     Each E or F arm gets one protocol session per seed, kept across that seed's
     tasks, so a stateful codec's dictionary is paid once per pair and seed.
     ``seeds`` restricts the run to some of the config's seeds (a launched run is one
-    arm and one seed); ``checkpoint`` is awaited before every task (pause, cancel)."""
+    arm and one seed); ``checkpoint`` is awaited before every task (pause, cancel).
+    ``tasks`` replaces the split's tasks: only the final test, opened by the evaluator
+    for a frozen run (``ace.evaluator.final_test``), is passed this way. ``probe``
+    and ``mismatch`` reach every episode (``ace.probes``)."""
     check_matched(entries)
-    if split not in ("train", "validation"):
+    if tasks is None and split not in ("train", "validation"):
         raise MismatchError("the final test split is opened only by the evaluator")
     base = entries[0].config
-    tasks = tasks_for(base, split)[:limit]
+    tasks = (tasks if tasks is not None else tasks_for(base, split))[:limit]
     result = MatchedResult([e.label for e in entries], split)
     meter = RunMeter(base)
     meter.start()
@@ -275,6 +282,8 @@ async def run_matched(
                     task=t.task,
                     budget_cap=meter.episode_cap(len(entries) - i),
                     session=sessions.get(e.label),
+                    probe=probe,
+                    mismatch=mismatch,
                 )
                 meter.charge(r)
                 one = Spent(
