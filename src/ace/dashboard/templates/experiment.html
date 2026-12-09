@@ -1,0 +1,138 @@
+{% extends "base.html" %} {% block title %}{{ e.name }}{% endblock %} {% block
+main %}
+<div class="head">
+  <h1>{{ e.name }}</h1>
+  {% if synthetic %}<span class="pill synthetic">synthetic: mock models</span>{%
+  else %}<span class="pill real">real models</span>{% endif %}
+</div>
+<p class="muted mono">
+  {{ e.id }} · config {{ e.config_hash[:12] }} · {{ e.config.get("task",
+  {}).get("family") }} · {% for name, mdl in models.items() %}{{ name }}: {{
+  mdl.get("model") }}{% if not loop.last %}, {% endif %}{% endfor %}
+</p>
+<p class="links">
+  <a href="/api/experiments/{{ e.id }}/report.md">Report (Markdown)</a>
+  <a href="/api/experiments/{{ e.id }}/export.csv">Export CSV</a>
+  <a href="/api/experiments/{{ e.id }}/export.jsonl">Export JSONL</a>
+</p>
+
+<h2>Runs <span class="live" id="live" hidden>live</span></h2>
+<table id="runs" data-experiment="{{ e.id }}">
+  <thead>
+    <tr>
+      <th>Arm</th>
+      <th>Seed</th>
+      <th>Status</th>
+      <th>Generation</th>
+      <th>Progress</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in runs %}
+    <tr data-run="{{ r.id }}">
+      <td><a href="/ui/runs/{{ r.id }}">{{ r.label }}</a></td>
+      <td>{{ r.seed }}</td>
+      <td><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+      <td>{{ r.generation if r.generation is not none else "" }}</td>
+      <td>
+        {% if r.planned %}<progress
+          max="{{ r.planned }}"
+          value="{{ r.episodes }}"
+        ></progress>
+        {{ r.episodes }}/{{ r.planned }}{% else %}{{ r.episodes }} episodes{%
+        endif %}
+      </td>
+      <td></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<h2>Results</h2>
+<p class="muted">
+  {{ episodes }} episodes, {{ scored }} scored by the evaluator. Intervals are
+  95%: Wilson for success rate, t for mean field accuracy and paired differences
+  against arm A.
+</p>
+{% if summaries %}
+<div class="scroll">
+  <table class="numbers">
+    <thead>
+      <tr>
+        <th>Arm</th>
+        <th>Episodes</th>
+        <th>Success</th>
+        <th>95% CI</th>
+        <th>Field accuracy</th>
+        <th>95% CI</th>
+        <th>Wire B / success</th>
+        <th>Amortized B / success</th>
+        <th>Tokens / success</th>
+        <th>p50 / p95 / p99 s</th>
+        <th>vs A (paired)</th>
+        <th>Pareto</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for a in summaries %}
+      <tr>
+        <td>{{ a.label }}</td>
+        <td>{{ a.episodes }}</td>
+        <td>
+          {{ "%.2f"|format(a.success_rate) if a.success_rate is not none else
+          "missing" }}
+        </td>
+        <td>
+          {{ "[%.2f, %.2f]"|format(*a.success_ci) if a.success_ci else "n/a" }}
+        </td>
+        <td>
+          {{ "%.3f"|format(a.accuracy) if a.accuracy is not none else "missing"
+          }}
+        </td>
+        <td>
+          {{ "[%.2f, %.2f]"|format(*a.accuracy_ci) if a.accuracy_ci else "n/a"
+          }}
+        </td>
+        {% for v in (a.wire_bytes_per_success, a.amortized_bytes_per_success,
+        a.tokens_per_success) %}
+        <td>
+          {% if a.successes == 0 %}n/a{% elif v is none %}missing{% else %}{{
+          "%.1f"|format(v) }}{% endif %}
+        </td>
+        {% endfor %}
+        <td>
+          {% for q in ("p50", "p95", "p99") %}{{ "%.2f"|format(a.latency[q]) if
+          a.latency[q] is not none else "–" }}{% if not loop.last %} / {% endif
+          %}{% endfor %}
+        </td>
+        <td>
+          {% if a.vs_reference and a.vs_reference.mean_accuracy_difference is
+          not none %}{{ "%+.3f"|format(a.vs_reference.mean_accuracy_difference)
+          }}{% if a.vs_reference.ci %} [{{ "%.3f,
+          %.3f"|format(*a.vs_reference.ci) }}]{% endif %}{% else %}–{% endif %}
+        </td>
+        <td>{{ "yes" if a.pareto_optimal else "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="charts" id="charts" data-charts="{{ charts }}">
+  <div id="pareto-bytes" class="chart"></div>
+  <div id="pareto-tokens" class="chart"></div>
+  <div id="pareto-latency" class="chart"></div>
+  <div id="scores" class="chart wide"></div>
+</div>
+{% else %}
+<p class="muted">No scored episodes yet.</p>
+{% endif %} {% if populations %}
+<h2>Protocol populations</h2>
+<ul>
+  {% for p in populations %}
+  <li>
+    <a href="/ui/populations/{{ p.id }}">{{ p.name }}</a> — lineage, diffs
+  </li>
+  {% endfor %}
+</ul>
+{% endif %} {% endblock %}

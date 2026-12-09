@@ -230,7 +230,9 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     """One row per run: status, episodes done of planned, latest generation."""
     runs = list(
         s.scalars(
-            select(m.Run).where(m.Run.experiment_id == experiment_id).order_by(m.Run.created_at)
+            select(m.Run)
+            .where(m.Run.experiment_id == experiment_id)
+            .order_by(m.Run.created_at, m.Run.idempotency_key)
         )
     )
     ids = [r.id for r in runs]

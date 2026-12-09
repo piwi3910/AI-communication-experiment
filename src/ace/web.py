@@ -6,15 +6,19 @@ newest migration, so a pod is not ready before its migrations have run.
 
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from fastapi import FastAPI, Response
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import Engine, create_engine
 
-from ace import __version__
+from ace import __version__, dashboard
 from ace.api import router as api_router
+from ace.dashboard import router as dashboard_router
 from ace.db import database_url
 
 
@@ -58,6 +62,15 @@ def check_database() -> MigrationState:
 
 app = FastAPI(title="ace", version=__version__)
 app.include_router(api_router)
+app.include_router(dashboard_router)
+app.mount(
+    "/static", StaticFiles(directory=Path(dashboard.__file__).parent / "static"), name="static"
+)
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse("/ui")
 
 
 @app.get("/healthz")

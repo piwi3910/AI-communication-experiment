@@ -1,0 +1,58 @@
+{% extends "base.html" %} {% block title %}New experiment{% endblock %} {% block
+main %}
+<h1>New experiment</h1>
+<p class="muted">
+  Creating the experiment registers its config, builds the matched task set once
+  and queues one run per arm and seed. The workers start them at once; follow
+  them live on the experiment page.
+</p>
+{% if examples %}
+<form method="get" action="/ui/new" class="inline">
+  <label
+    >Start from
+    <select name="example" onchange="this.form.submit()">
+      {% for name in examples %} {% if name == chosen %}
+      <option selected>{{ name }}</option>
+      {% else %}
+      <option>{{ name }}</option>
+      {% endif %} {% endfor %}
+    </select>
+  </label>
+  <noscript><button>Load</button></noscript>
+</form>
+{% endif %} {% if error %}
+<p class="error">{{ error }}</p>
+{% endif %}
+<form method="post" action="/ui/new" class="stack">
+  <label
+    >Config (YAML)
+    <textarea name="config_text" rows="24" spellcheck="false" class="mono">
+{{ config_text }}</textarea>
+  </label>
+  <div class="row">
+    <label
+      >Arm labels
+      <span class="muted"
+        >(comma-separated; empty runs every configured arm)</span
+      >
+      <input
+        name="labels"
+        value="{{ labels }}"
+        placeholder="control, A, B, C:msgpack, D, E, F"
+      />
+    </label>
+    <label
+      >Tasks per run <span class="muted">(empty: the whole split)</span>
+      <input name="limit" value="{{ limit }}" inputmode="numeric" />
+    </label>
+    <label
+      >Split
+      <select name="split">
+        <option>validation</option>
+        <option>train</option>
+      </select>
+    </label>
+  </div>
+  <button>Create and start</button>
+</form>
+{% endblock %}

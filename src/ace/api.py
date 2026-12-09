@@ -88,6 +88,16 @@ def evaluator_engine() -> Engine | None:
     return create_engine(url, pool_pre_ping=True) if url else None
 
 
+@lru_cache(maxsize=1)
+def agent_engine() -> Engine | None:
+    """The agent role's connection (``ace_agent``): it cannot read answers, scores
+    or evaluations, so agent views cannot fetch them even by mistake."""
+    from ace.db import agent_database_url
+
+    url = agent_database_url()
+    return create_engine(url, pool_pre_ping=True) if url else None
+
+
 def session() -> Session:
     return Session(owner_engine())
 
@@ -415,7 +425,10 @@ def evaluations(population_id: uuid.UUID) -> list[dict[str, Any]]:
 def agent_protocol(version_hash: str, population_id: uuid.UUID) -> dict[str, Any]:
     """The agent-scoped protocol view: what ``inspect_protocol`` shows, nothing of
     evaluations, scores or answers."""
-    with session() as s:
+    engine = agent_engine()
+    if engine is None:
+        raise HTTPException(503, "agent views need the agent role's database credentials")
+    with Session(engine) as s:
         v = s.scalar(
             select(m.ProtocolVersion).where(
                 m.ProtocolVersion.population_id == population_id,

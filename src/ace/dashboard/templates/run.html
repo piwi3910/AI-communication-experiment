@@ -1,0 +1,93 @@
+{% extends "base.html" %} {% block title %}Run {{ r.label }}{% endblock %} {%
+block main %}
+<p><a href="/ui/experiments/{{ experiment_id }}">← experiment</a></p>
+<div class="head">
+  <h1>Run {{ r.label }} · seed {{ r.seed }}</h1>
+  <span class="pill {{ r.status }}">{{ r.status }}</span>
+</div>
+{% if r.error %}
+<p class="error">{{ r.error }}</p>
+{% endif %}
+<div class="controls" data-run="{{ r.id }}">
+  <button data-action="pause">Pause</button>
+  <button data-action="resume">Resume</button>
+  <button data-action="cancel" class="danger">Cancel</button>
+  <span class="muted">Takes effect between episodes or generations.</span>
+</div>
+
+{% if r.generations %}
+<h2>Evolution generations</h2>
+<table class="numbers">
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Stop</th>
+      <th>Decisions</th>
+      <th>Tokens so far</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for g in r.generations %}
+    <tr>
+      <td>{{ g.number }}</td>
+      <td>{{ g.stop_reason or "" }}</td>
+      <td>
+        {% for _, d in (g.decisions or {}).items() %}<span class="pill {{ d }}"
+          >{{ d }}</span
+        >{% endfor %}
+      </td>
+      <td>{{ (g.spend or {}).get("tokens", "") }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+
+<h2>Episodes</h2>
+<table class="numbers">
+  <thead>
+    <tr>
+      <th>Episode</th>
+      <th>Started</th>
+      <th>Field accuracy</th>
+      <th>Success</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for ep in episodes %}
+    <tr>
+      <td>
+        <a class="mono" href="/ui/episodes/{{ ep.id }}"
+          >{{ ep.id|string|truncate(13, True, "…") }}</a
+        >
+      </td>
+      <td class="mono">{{ ep.started_at.strftime("%H:%M:%S") }}</td>
+      <td>
+        {{ "%.3f"|format(ep.accuracy) if ep.accuracy is not none else "unscored"
+        }}
+      </td>
+      <td>
+        {{ "yes" if ep.success else ("no" if ep.success is not none else "") }}
+      </td>
+    </tr>
+    {% else %}
+    <tr>
+      <td colspan="4" class="muted">No episodes yet.</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<h2>Events</h2>
+<table>
+  <tbody>
+    {% for ev in events %}
+    <tr>
+      <td class="mono">{{ ev.at[11:19] }}</td>
+      <td>{{ ev.kind }}</td>
+      <td class="mono muted">{{ ev.detail|tojson }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
