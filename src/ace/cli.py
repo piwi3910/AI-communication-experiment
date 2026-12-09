@@ -103,7 +103,7 @@ def _record_matched(config: Any, store: Any, done: list[Any]) -> dict[str, str |
     with Session(engine) as session, session.begin():
         recorder = Recorder(session, config, store)
         for entry, split_task, r in done:
-            recorder.episode(r, split=split_task.split, config=entry.config, label=entry.label)
+            recorder.episode(r, split_task=split_task, config=entry.config, label=entry.label)
         experiment = str(recorder.experiment_id)
     engine.dispose()
     score = "unscored: ACE_EVALUATOR_DATABASE_URL is not set"

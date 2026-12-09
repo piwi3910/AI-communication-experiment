@@ -10,6 +10,9 @@ from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.integration
 
+REPRO = (  # a complete (if minimal) reproducibility record, as the constraint requires
+    '{"config_hash": "h", "models": {}, "seeds": {}, "hardware": {}, "protocol": {}, "task": {}}'
+)
 HIDDEN = ("tasks", "task_answers", "scores", "evaluations", "metrics", "episodes")
 AGENT_ALLOWED_READ = {"protocol_versions", "artifacts", "messages", "proposals", "negotiations"}
 
@@ -47,10 +50,10 @@ def seeded(migrated_engine: Engine) -> Engine:
         )
         c.execute(
             text(
-                "insert into episodes (id, run_id, task_id, action) "
-                'values (:i, :r, :t, \'{"id": "obj-1"}\')'
+                "insert into episodes (id, run_id, task_id, action, repro) "
+                'values (:i, :r, :t, \'{"id": "obj-1"}\', :repro)'
             ),
-            {"i": ep, "r": run, "t": task},
+            {"i": ep, "r": run, "t": task, "repro": REPRO},
         )
     return migrated_engine
 

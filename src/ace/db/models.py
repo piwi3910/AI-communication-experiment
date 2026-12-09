@@ -207,6 +207,9 @@ class Episode(Base):
     )
     action: Mapped[dict[str, Any] | None]
     """What the receiver did (its choice or reconstruction). The evaluator scores it."""
+    repro: Mapped[dict[str, Any] | None]
+    """Reproducibility metadata (``ace.repro``). Required for every episode recorded
+    since migration e2a6c8f0b4d1; a check constraint enforces its sections."""
     trace_artifact_hash: Mapped[str | None] = _artifact(nullable=True)
     started_at: Mapped[datetime] = _created()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

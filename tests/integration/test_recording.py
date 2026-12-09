@@ -141,7 +141,7 @@ async def test_a_matched_run_records_one_experiment_with_shared_tasks(
     with Session(bind=conn) as session:
         recorder = Recorder(session, config, store)
         for e, t, r in done:
-            recorder.episode(r, split=t.split, config=e.config, label=e.label)
+            recorder.episode(r, split_task=t, config=e.config, label=e.label)
         session.flush()
         one = lambda q: conn.execute(text(q)).scalar_one()  # noqa: E731
         assert one("select count(*) from experiments") == 1
@@ -152,3 +152,35 @@ async def test_a_matched_run_records_one_experiment_with_shared_tasks(
         assert one("select count(*) from episodes") == len(done)
         # each C variant's run is stamped with its own config hash
         assert one("select count(distinct config_hash) from runs where arm = 'C'") == 2
+
+
+async def test_every_recorded_episode_carries_complete_repro_metadata(
+    scratch_schema: tuple[Connection, str], tmp_path: Path
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    conn, schema = scratch_schema
+    command.upgrade(_alembic(conn, schema), "head")
+    conn.execute(text(f'SET search_path TO "{schema}"'))
+    config = load_config(MOCK)
+    store = FileStore(tmp_path / "a")
+    result = await run_episode(
+        config,
+        arm=Arm.A,
+        seed=1,
+        store=store,
+        memory=FileMemoryStore(tmp_path / "m"),
+        experiment_id="exp",
+    )
+    with Session(bind=conn) as session:
+        persist(session, config, result, store)
+        session.flush()
+        keys = conn.execute(text("select jsonb_object_keys(repro) from episodes")).scalars()
+        assert {"config_hash", "models", "seeds", "hardware", "protocol", "task"} <= set(keys)
+    with pytest.raises(IntegrityError), conn.begin_nested():
+        conn.execute(
+            text(
+                "insert into episodes (id, run_id, task_id) "
+                "select gen_random_uuid(), run_id, task_id from episodes limit 1"
+            )
+        )
