@@ -49,6 +49,9 @@ class ModelEndpoint(_Strict):
     quantization: str | None = None
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     max_tokens: int = Field(default=1024, gt=0)
+    price_per_million_input: float | None = Field(default=None, ge=0)
+    price_per_million_output: float | None = Field(default=None, ge=0)
+    """List prices, if known. Without them cost is recorded as missing, never zero."""
 
     @model_validator(mode="after")
     def _openai_needs_url(self) -> Self:

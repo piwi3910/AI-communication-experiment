@@ -4,13 +4,20 @@ The API key is held privately and sent only in the Authorization header. It is n
 part of the adapter's repr, any ``CallRecord``, any message or any log line.
 """
 
+import asyncio
 import json
 import logging
 import time
 from typing import Any
 
 import httpx2
-from openai import AsyncOpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncOpenAI,
+    InternalServerError,
+    RateLimitError,
+)
 
 from ace.models.base import (
     CallRecord,
@@ -22,6 +29,8 @@ from ace.models.base import (
 )
 
 log = logging.getLogger(__name__)
+
+TRANSIENT = (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)
 
 
 class OpenAICompatAdapter:
@@ -36,6 +45,8 @@ class OpenAICompatAdapter:
         quantization: str | None = None,
         http_client: httpx2.AsyncClient | None = None,
         timeout_seconds: float = 300.0,
+        max_retries: int = 2,
+        backoff_seconds: float = 0.5,
     ) -> None:
         self.base_url = base_url
         self.model = model
@@ -47,8 +58,10 @@ class OpenAICompatAdapter:
             api_key=api_key,
             http_client=http_client,
             timeout=timeout_seconds,
-            max_retries=2,
+            max_retries=0,  # retries are ours, so each one is counted
         )
+        self.max_retries = max_retries
+        self.backoff_seconds = backoff_seconds
 
     def __repr__(self) -> str:
         return f"OpenAICompatAdapter(base_url={self.base_url!r}, model={self.model!r})"
@@ -81,7 +94,16 @@ class OpenAICompatAdapter:
                 for t in tools
             ]
         started = time.perf_counter()
-        response = await self._client.chat.completions.create(**kwargs)
+        retries = 0
+        while True:
+            try:
+                response = await self._client.chat.completions.create(**kwargs)
+                break
+            except TRANSIENT:
+                if retries >= self.max_retries:
+                    raise
+                await asyncio.sleep(self.backoff_seconds * 2**retries)
+                retries += 1
         latency = time.perf_counter() - started
         log.debug("completion from %s model=%s in %.2fs", self.base_url, self.model, latency)
 
@@ -106,6 +128,7 @@ class OpenAICompatAdapter:
                 max_tokens=self.max_tokens,
                 seed=seed,
                 latency_seconds=latency,
+                retries=retries,
             ),
         )
 

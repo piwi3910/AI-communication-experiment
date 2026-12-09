@@ -57,6 +57,9 @@ class CallRecord:
     max_tokens: int
     seed: int | None
     latency_seconds: float
+    """Wall-clock time of the call, retries and backoff included."""
+    retries: int = 0
+    """Attempts that failed transiently before this reply."""
 
 
 @dataclass(frozen=True)

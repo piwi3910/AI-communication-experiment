@@ -203,7 +203,9 @@ class Recorder:
         stamped with the variant's config hash."""
         run_id, agents = self._run(result, run_id, config or self.config, label or str(result.arm))
         task_id = self._task(result, split)
-        _write_episode(self.session, self.store, result, run_id, task_id, agents)
+        _write_episode(
+            self.session, self.store, config or self.config, result, run_id, task_id, agents
+        )
         return run_id
 
 
@@ -214,9 +216,79 @@ def persist(
     Recorder(session, config, store).episode(result, run_id=uuid.UUID(result.run_id))
 
 
+PROVENANCE_FIELD = {
+    "provider_reported": "provider",
+    "estimated": "estimated",
+    "missing": "provider",
+}
+
+
+def _model_metrics(
+    run_id: uuid.UUID, episode_id: uuid.UUID, result: EpisodeResult, config: ExperimentConfig
+) -> list[m.Metric]:
+    """Per role: tokens split by provenance into distinct metrics (``tokens.provider.*``
+    vs ``tokens.estimated.*``), model-call time, calls, retries and cost. A count the
+    provider did not report, or a price that is not configured, is missing, not zero."""
+    out: list[m.Metric] = []
+    for role, agent in (("sender", result.sender), ("receiver", result.receiver)):
+        if agent is None:
+            continue
+        endpoint = config.models[getattr(config.roles, role)]
+        completions = agent.completions
+        groups: dict[str, list[Usage]] = {}
+        for c in completions:
+            groups.setdefault(PROVENANCE_FIELD[c.usage.provenance], []).append(c.usage)
+        for field_, usages in groups.items():
+            prov = "estimated" if field_ == "estimated" else "provider_reported"
+            for kind in ("input_tokens", "output_tokens", "reasoning_tokens"):
+                value = _sum(usages, kind)
+                name = f"tokens.{field_}.{role}.{kind.removesuffix('_tokens')}"
+                out.append(_metric(run_id, episode_id, name, value, "tokens", prov))
+        out += [
+            _metric(
+                run_id, episode_id, f"model.{role}.calls", len(completions), "count", "measured"
+            ),
+            _metric(
+                run_id,
+                episode_id,
+                f"model.{role}.retries",
+                sum(c.record.retries for c in completions),
+                "count",
+                "measured",
+            ),
+            _metric(
+                run_id,
+                episode_id,
+                f"latency.{role}.model_seconds",
+                sum(c.record.latency_seconds for c in completions) if completions else None,
+                "seconds",
+                "measured",
+            ),
+        ]
+        provider = groups.get("provider", [])
+        priced = (
+            endpoint.price_per_million_input is not None
+            and endpoint.price_per_million_output is not None
+            and "estimated" not in groups
+        )
+        tokens_in = _sum(provider, "input_tokens")
+        tokens_out = _sum(provider, "output_tokens")
+        cost = None
+        if priced and tokens_in is not None and tokens_out is not None:
+            assert endpoint.price_per_million_input is not None
+            assert endpoint.price_per_million_output is not None
+            cost = (
+                tokens_in * endpoint.price_per_million_input
+                + tokens_out * endpoint.price_per_million_output
+            ) / 1e6
+        out.append(_metric(run_id, episode_id, f"cost.{role}", cost, "currency", "estimated"))
+    return out
+
+
 def _write_episode(
     session: Session,
     store: ArtifactStore,
+    config: ExperimentConfig,
     result: EpisodeResult,
     run_id: uuid.UUID,
     task_id: uuid.UUID,
@@ -263,11 +335,24 @@ def _write_episode(
         ]
     session.flush()
 
-    for role, t in _agent_tokens(result).items():
-        provenance = t["provenance"][0] if len(t["provenance"]) == 1 else "estimated"
-        for kind in ("input_tokens", "output_tokens", "reasoning_tokens"):
+    metrics += _model_metrics(run_id, episode_id, result, config)
+    for s in result.messages:
+        if s.codec_cpu_seconds is not None:
             metrics.append(
-                _metric(run_id, episode_id, f"{role}.{kind}", t[kind], "tokens", provenance)
+                _metric(
+                    run_id,
+                    episode_id,
+                    "codec.cpu_seconds",
+                    s.codec_cpu_seconds,
+                    "seconds",
+                    "measured",
+                )
+            )
+        if s.codec_peak_bytes is not None:
+            metrics.append(
+                _metric(
+                    run_id, episode_id, "codec.peak_bytes", s.codec_peak_bytes, "bytes", "measured"
+                )
             )
     metrics.append(
         _metric(run_id, episode_id, "episode_seconds", result.seconds, "seconds", "measured")

@@ -10,6 +10,7 @@ The final test split is never run here: it is opened only by the evaluator for a
 frozen run (``ace.evaluator.final_test``).
 """
 
+import math
 import statistics
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -90,11 +91,23 @@ class Outcome:
     amortized_bytes: int
     rejected_sends: int
     seconds: float
+    model_seconds: float
+    model_retries: int
     episode_id: str
+
+
+def percentiles(values: list[float]) -> dict[str, float | None]:
+    """p50, p95 and p99 by the nearest-rank method; None when there are no values."""
+    if not values:
+        return {"p50": None, "p95": None, "p99": None}
+    ordered = sorted(values)
+    n = len(ordered)
+    return {f"p{p}": ordered[max(0, math.ceil(p / 100 * n) - 1)] for p in (50, 95, 99)}
 
 
 def outcome_of(label: str, r: EpisodeResult) -> Outcome:
     bytes_ = ledger(r.messages)
+    calls = [c for a in (r.sender, r.receiver) if a is not None for c in a.completions]
     return Outcome(
         label=label,
         arm=str(r.arm),
@@ -109,6 +122,8 @@ def outcome_of(label: str, r: EpisodeResult) -> Outcome:
         amortized_bytes=bytes_.amortized_total,
         rejected_sends=len(r.rejected),
         seconds=r.seconds,
+        model_seconds=sum(c.record.latency_seconds for c in calls),
+        model_retries=sum(c.record.retries for c in calls),
         episode_id=r.episode_id,
     )
 
@@ -150,6 +165,11 @@ class MatchedResult:
                 "mean_framing_bytes": statistics.fmean(o.framing_bytes for o in mine),
                 "mean_amortized_bytes": statistics.fmean(o.amortized_bytes for o in mine),
                 "rejected_sends": sum(o.rejected_sends for o in mine),
+                "model_retries": sum(o.model_retries for o in mine),
+                "latency_seconds": {
+                    "episode": percentiles([o.seconds for o in mine]),
+                    "model": percentiles([o.model_seconds for o in mine]),
+                },
             }
             if label != ref:
                 diffs = [p[label].accuracy - p[ref].accuracy for p in pairs.values()]

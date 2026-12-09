@@ -7,6 +7,7 @@ Token counts are estimates (about four characters a token) and say so.
 
 import hashlib
 import json
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 
@@ -63,7 +64,9 @@ class MockAdapter:
     ) -> Completion:
         effective = self.seed if seed is None else seed
         self.calls.append(list(messages))
+        started = time.perf_counter()
         reply = self.responder(list(messages), list(tools or []), effective)
+        latency = time.perf_counter() - started
         prompt = json.dumps([asdict(m) for m in messages], default=str)
         answer = (reply.content or "") + json.dumps([asdict(c) for c in reply.tool_calls])
         return Completion(
@@ -72,7 +75,7 @@ class MockAdapter:
                 provenance="estimated",
                 input_tokens=estimate_tokens(prompt),
                 output_tokens=estimate_tokens(answer),
-                reasoning_tokens=0,
+                reasoning_tokens=None,  # a mock does not reason: unknown, not zero
             ),
             record=CallRecord(
                 adapter="mock",
@@ -82,6 +85,6 @@ class MockAdapter:
                 temperature=0.0,
                 max_tokens=0,
                 seed=effective,
-                latency_seconds=0.0,
+                latency_seconds=latency,
             ),
         )
