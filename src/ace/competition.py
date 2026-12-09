@@ -158,7 +158,7 @@ def settle(
         source = reg.source(v.id)
         schema = v.schema
         dictionary = store.get(v.dictionary_artifact_hash) if v.dictionary_artifact_hash else b""
-        protocol = Protocol(v.version_hash, source)
+        protocol = Protocol(v.version_hash, source, dictionary=dictionary)
     migrations = []
     if migration:
         trials = CodecTrials(owner, store, runner, REFERENCE)

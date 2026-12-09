@@ -190,6 +190,7 @@ def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[s
         "generalization": analysis.generalization(rows),
         "robustness": analysis.robustness(rows, seeds),
         "observer": analysis.observer(rows, seeds),
+        "transfer": analysis.transfer(rows, seeds),
     }
 
 
@@ -556,6 +557,10 @@ class VariantsIn(BaseModel):
     limit: int | None = None
     observer_examples: int | None = None
     """Queue an observer per run, taught by this many of its messages."""
+    transfer: list[tuple[str, str]] = []
+    """(sender model, receiver model) pairs: hand each run's protocol to new agents."""
+    models: dict[str, dict[str, Any]] | None = None
+    """Model endpoints to add for transfer (config ``models`` entries, no keys)."""
 
 
 @router.post("/experiments/{experiment_id}/variants", dependencies=[Admin], status_code=201)
@@ -577,6 +582,8 @@ def variants(experiment_id: uuid.UUID, body: VariantsIn) -> dict[str, Any]:
             final_test=body.final_test,
             limit=body.limit,
             observer_examples=body.observer_examples,
+            transfer=[(a, b) for a, b in body.transfer],
+            models=body.models,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
