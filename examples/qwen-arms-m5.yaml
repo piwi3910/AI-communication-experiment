@@ -29,6 +29,6 @@ budgets:
   storage_bytes: 100000000
   compute_seconds: 5400
 evolution:
-  max_generations: 3
-  plateau_generations: 2
+  max_generations: 4
+  plateau_generations: 3
   train_tasks_per_generation: 6

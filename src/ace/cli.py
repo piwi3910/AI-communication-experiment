@@ -230,8 +230,11 @@ def _evolve(args: argparse.Namespace) -> int:
             (out / f"protocol-{r['arm']}.py").write_text(r["active"]["source"])
     summary: dict[str, Any] = {
         "evolution": [
-            {k: r[k] for k in ("arm", "experiment_id", "stop_reason", "tokens", "active")}
-            | {"versions": len(r["versions"])}
+            {
+                k: r[k]
+                for k in ("arm", "experiment_id", "stop_reason", "tokens", "active", "transcripts")
+            }
+            | {"versions": r["versions"]}
             for r in reports
         ],
         "local": str(out),

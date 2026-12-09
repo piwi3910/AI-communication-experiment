@@ -27,6 +27,28 @@ def canonical(payload: Any) -> bytes:
     ).encode()
 
 
+def first_difference(expected: Any, got: Any, path: str = "payload") -> str:
+    """Where a decoded value first departs from the original, for the codec's author.
+    Both values are the author's own test payloads, so nothing hidden is revealed."""
+
+    def short(v: Any) -> str:
+        return json.dumps(v, sort_keys=True, ensure_ascii=False, default=repr)[:80]
+
+    if isinstance(expected, dict) and isinstance(got, dict):
+        for key in sorted(set(expected) | set(got), key=str):
+            if key not in got:
+                return f"{path}.{key} is missing after decode"
+            if key not in expected:
+                return f"{path}.{key} appeared after decode"
+            if canonical(expected[key]) != canonical(got[key]):
+                return first_difference(expected[key], got[key], f"{path}.{key}")
+    if isinstance(expected, list) and isinstance(got, list) and len(expected) == len(got):
+        for i, (a, b) in enumerate(zip(expected, got, strict=True)):
+            if canonical(a) != canonical(b):
+                return first_difference(a, b, f"{path}[{i}]")
+    return f"{path}: expected {short(expected)}, decoded {short(got)}"
+
+
 @dataclass
 class CaseResult:
     ok: bool
@@ -114,7 +136,11 @@ class CodecRunner:
             elif not rd["ok"]:
                 cases.append(CaseResult(False, rd["error"], rd["message"], raw, size))
             elif canonical(rd["payload"]) != canonical(payload):
-                cases.append(CaseResult(False, "E_ROUNDTRIP", "decoded payload differs", raw, size))
+                cases.append(
+                    CaseResult(
+                        False, "E_ROUNDTRIP", first_difference(payload, rd["payload"]), raw, size
+                    )
+                )
             else:
                 cases.append(CaseResult(True, raw_bytes=raw, encoded_bytes=size))
         fuel = (first.fuel_used or 0) + (second.fuel_used or 0)

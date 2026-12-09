@@ -100,3 +100,16 @@ def test_the_reference_codec_passes_validation() -> None:
 def test_validation_rejects_with_a_reason(source: str, code: str) -> None:
     problems = validate_source(source)
     assert code in {p.code for p in problems}
+
+
+def test_first_difference_points_at_the_field() -> None:
+    from ace.codecs.runner import first_difference
+
+    a = {"record": {"tracking": "AB", "insured": True, "n": [1, 2]}}
+    assert first_difference(a, {"record": {"tracking": "AB", "n": [1, 2]}}) == (
+        "payload.record.insured is missing after decode"
+    )
+    assert first_difference(a, {"record": {"tracking": "AB", "insured": True, "n": [1, 3]}}) == (
+        "payload.record.n[1]: expected 2, decoded 3"
+    )
+    assert "appeared" in first_difference({}, {"x": 1})

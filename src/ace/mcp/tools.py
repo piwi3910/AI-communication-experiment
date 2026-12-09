@@ -114,6 +114,10 @@ class ProposalResult(BaseModel):
 class CaseReport(BaseModel):
     ok: bool
     error: str | None
+    message: str = Field(
+        default="",
+        description="Why the case failed: the codec's own error, or the first difference",
+    )
     raw_bytes: int
     encoded_bytes: int | None
 
@@ -447,14 +451,19 @@ class AgentTools:
             else:
                 failed = next((c for c in report.cases if not c.ok), None)
                 code = report.error or (failed.error if failed else None) or "E_INTERNAL"
-                reg.log_failure(version_id, "test_protocol", code, report.message)
+                why = report.message or (failed.message if failed else "")
+                reg.log_failure(version_id, "test_protocol", code, why[:300])
             s.commit()
         return TestReport(
             passed=report.passed,
             error=report.error,
             cases=[
                 CaseReport(
-                    ok=c.ok, error=c.error, raw_bytes=c.raw_bytes, encoded_bytes=c.encoded_bytes
+                    ok=c.ok,
+                    error=c.error,
+                    message=c.message[:300],
+                    raw_bytes=c.raw_bytes,
+                    encoded_bytes=c.encoded_bytes,
                 )
                 for c in report.cases
             ],
