@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     MetaData,
@@ -176,24 +177,74 @@ PROTOCOL_STATUSES = ("candidate", "active", "retired", "rejected", "quarantined"
 
 
 class ProtocolVersion(Base):
-    """An immutable protocol version. Changes are new versions with a parent."""
+    """An immutable protocol version. Changes are new versions with a parent.
+
+    A trigger (migration f3b7d9a1c5e2) refuses any change to a version's content and
+    any delete; only ``status`` may change, and only the evaluator may make a
+    version active."""
 
     __tablename__ = "protocol_versions"
     __table_args__ = (
         CheckConstraint(_in("status", PROTOCOL_STATUSES), name="status_known"),
         CheckConstraint(f"version_hash ~ '{SHA256_HEX}'", name="version_hash_is_sha256"),
+        UniqueConstraint("population_id", "version_hash"),
     )
 
     id: Mapped[uuid.UUID] = _id()
     population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"))
     parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
-    version_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    version_hash: Mapped[str] = mapped_column(String(64))
+    abi_version: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    rationale: Mapped[str] = mapped_column(Text, server_default="")
+    proposed_by_agent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("agents.id"))
     source_artifact_hash: Mapped[str] = _artifact()
     dictionary_artifact_hash: Mapped[str | None] = _artifact(nullable=True)
     schema: Mapped[dict[str, Any]]
     compatibility: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(String(16), server_default="candidate")
     created_at: Mapped[datetime] = _created()
+
+
+PROTOCOL_EVENTS = (
+    "proposed",
+    "quarantined",
+    "tested",
+    "failed",
+    "negotiated",
+    "evaluated",
+    "activated",
+    "rolled_back",
+    "rejected",
+)
+
+
+class ProtocolEvent(Base):
+    """Append-only history of a protocol version: proposals, quarantines, test and
+    sandbox failures, negotiation, evaluation, activation and rollback."""
+
+    __tablename__ = "protocol_events"
+    __table_args__ = (CheckConstraint(_in("kind", PROTOCOL_EVENTS), name="kind_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(always=True), unique=True)
+    """Insertion order: events of one transaction share a timestamp, never a seq."""
+    protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
+    kind: Mapped[str] = mapped_column(String(16))
+    actor: Mapped[str] = mapped_column(String(64))
+    details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _created()
+
+
+class ActiveProtocol(Base):
+    """The one active protocol version of a population. One row, updated in a single
+    statement, so a reader sees the old version or the new one, never a mix. Only the
+    evaluator role may write it (trigger)."""
+
+    __tablename__ = "active_protocols"
+
+    population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"), primary_key=True)
+    protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
+    activated_at: Mapped[datetime] = _created()
 
 
 class Episode(Base):
