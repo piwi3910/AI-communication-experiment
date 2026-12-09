@@ -206,15 +206,16 @@ def settle(
                     rationale=f"migrated from {winner['name']} (version {v.version_hash[:12]})",
                     dictionary=dictionary or None,
                 )
-                reg.record(
-                    proposal.version_id,
-                    "migrated",
-                    {
-                        "from_population": winner["population"],
-                        "from_version": v.version_hash,
-                        "bytes": size,
-                    },
-                )
+                if proposal.created:  # a resumed settle must not record it twice
+                    reg.record(
+                        proposal.version_id,
+                        "migrated",
+                        {
+                            "from_population": winner["population"],
+                            "from_version": v.version_hash,
+                            "bytes": size,
+                        },
+                    )
             decision = None
             # a candidate not yet decided, including one proposed before an
             # interruption, goes to the target's evaluator

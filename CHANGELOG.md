@@ -48,3 +48,4 @@ All notable changes to this project are recorded here.
 - Runs: `POST /api/runs/{id}/retry` (and a dashboard button) queues a failed run again; it resumes without repeating recorded tasks.
 - Fix: launched runs no longer hold a database transaction open across model calls, so PostgreSQL's 5-minute idle-in-transaction timeout no longer kills them.
 - Fix: a resumed run scores the episodes its interruption left unscored, and arm G's settle sends a migration proposed before an interruption to the evaluator instead of skipping it.
+- Fix: arm G records a migration once even when a resumed run settles again, and counts migration bytes once per migrated version.
