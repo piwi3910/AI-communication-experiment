@@ -30,7 +30,7 @@ from typing import Any, Literal
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from ace.config import Arm, ExperimentConfig, parse_config
+from ace.config import Arm, ExperimentConfig, ModelEndpoint, parse_config
 from ace.db import models as m
 from ace.jobs import Cancelled, CancelToken, log_event
 from ace.matched import ArmEntry, entries_for, run_matched, tasks_for
@@ -156,11 +156,23 @@ async def execute(
     split_tasks = None
     if variant is not None:
         base_run = uuid.UUID(plan["base_run"])
-        if Arm(run.arm) in (Arm.E, Arm.F):
+        if Arm(run.arm) in (Arm.E, Arm.F, Arm.G):
             with Session(engine) as s:
                 active, older = _evolved(s, store, run.experiment_id, run.arm, run.seed)
+                if variant == "transfer":  # new agents get the package; it is setup
+                    package = onboarding_bytes(s, run.experiment_id, active)
+                    active = dataclasses.replace(active, setup_bytes=active.setup_bytes + package)
             protocols = {Arm(run.arm): active}
             mismatch = older
+        if variant == "transfer":
+            data = config.resolved()
+            data["models"] = {**data["models"], **plan.get("models", {})}
+            data["roles"] = {
+                **data["roles"],
+                "sender": plan["pair"][0],
+                "receiver": plan["pair"][1],
+            }
+            config = parse_config(data)
         if split == "test":
             from ace.evaluator.final_test import open_final_test
             from ace.tasks.splits import build_splits, plan_for
@@ -246,7 +258,7 @@ async def execute(
                 s.commit()
         elif variant is None and Arm(run.arm) in (Arm.E, Arm.F):
             from ace.codecs.runner import CodecRunner
-            from ace.evolve import evolve_arm, protocols_from
+            from ace.evolve import evolve_arm
 
             agent_url = agent_database_url()
             if agent_url is None or evaluator_url is None:
@@ -254,7 +266,7 @@ async def execute(
                     "evolving arms E and F needs ACE_AGENT_DATABASE_URL and "
                     "ACE_EVALUATOR_DATABASE_URL"
                 )
-            report = await asyncio.to_thread(
+            await asyncio.to_thread(
                 evolve_arm,
                 config,
                 "E" if Arm(run.arm) is Arm.E else "F",
@@ -269,7 +281,9 @@ async def execute(
                 checkpoint=_sync_checkpoint(token),
                 seed=run.seed,
             )
-            protocols = protocols_from([report])
+            with Session(engine) as s:  # as the registry holds it (dictionary included)
+                active, _ = _evolved(s, store, run.experiment_id, run.arm, run.seed)
+            protocols = {Arm(run.arm): active}
         entry: ArmEntry = next(
             e for e in entries_for(config, protocols=protocols or None) if e.label == label
         )
@@ -506,11 +520,28 @@ def _evolved(
     if active is None:
         return reference, reference
     v = s.get_one(m.ProtocolVersion, active)
-    current = Protocol(v.version_hash, reg.source(active))
+    current = protocol_of(s, store, active)
     if v.parent_id is None:
         return current, reference
-    parent = s.get_one(m.ProtocolVersion, v.parent_id)
-    return current, Protocol(parent.version_hash, reg.source(parent.id))
+    return current, protocol_of(s, store, v.parent_id)
+
+
+def protocol_of(s: Session, store: Any, version_id: uuid.UUID, setup_bytes: int = 0) -> Any:
+    """A registered version as a launched run plays it: source and dictionary (the
+    dictionary's bytes are charged on the first message). The payload schema is
+    left out of the sender's prompt, as it was for the first launched runs; it is
+    counted in the onboarding package (``onboarding_bytes``)."""
+    from ace.codecs.session import Protocol
+    from ace.registry import Registry
+
+    v = s.get_one(m.ProtocolVersion, version_id)
+    dictionary = store.get(v.dictionary_artifact_hash) if v.dictionary_artifact_hash else b""
+    return Protocol(
+        v.version_hash,
+        Registry(s, store).source(version_id),
+        dictionary=dictionary,
+        setup_bytes=setup_bytes,
+    )
 
 
 def _competition_winner(
@@ -519,7 +550,6 @@ def _competition_winner(
     """Arm G after an interruption or for a variant: the best active protocol across
     the seed's populations (as ``ace.competition`` ranks them), with the migrated
     bytes already spent as its setup cost; the previous version is the reference."""
-    from ace.codecs.session import Protocol
     from ace.competition import _score
     from ace.registry import Registry
 
@@ -541,10 +571,7 @@ def _competition_winner(
         .join(m.ProtocolVersion, m.ProtocolVersion.id == m.ProtocolEvent.protocol_version_id)
         .where(m.ProtocolVersion.population_id.in_(pops), m.ProtocolEvent.kind == "migrated")
     ).all()
-    v = s.get_one(m.ProtocolVersion, best)
-    protocol = Protocol(
-        v.version_hash, reg.source(best), setup_bytes=sum(int(d["bytes"]) for d in migrated)
-    )
+    protocol = protocol_of(s, store, best, setup_bytes=sum(int(d["bytes"]) for d in migrated))
     return protocol, reference
 
 
@@ -557,6 +584,8 @@ def launch_variants(
     final_test: bool = False,
     limit: int | None = None,
     observer_examples: int | None = None,
+    transfer: Sequence[tuple[str, str]] = (),
+    models: dict[str, Any] | None = None,
 ) -> list[uuid.UUID]:
     """Queue variants of an experiment's finished runs, one per base run:
 
@@ -569,9 +598,16 @@ def launch_variants(
 
     - the **observer** (``ace.observer``) reads the base run's messages: the first
       ``observer_examples`` (with what their sender described) teach it, and it
-      decodes the rest.
+      decodes the rest;
+    - a **transfer** (one per ``(sender model, receiver model)`` pair) hands the base
+      run's protocol to new agents, fresh population and memory, on those models,
+      replaying the base run's tasks. For arms E, F and G the agents are given the
+      protocol package (source, schema, dictionary): its bytes are onboarding cost,
+      charged as setup on the first message. Other arms transfer nothing but their
+      shared convention (English, the fixed format, D's shorthand is lost). ``models``
+      adds endpoints the experiment did not configure (config ``models`` entries).
 
-    Arms E and F reuse the protocol their base run evolved; nothing evolves here."""
+    Arms E, F and G reuse the protocol their base run evolved; nothing evolves here."""
     from ace.evaluator.final_test import freeze_run, open_final_test
     from ace.tasks.splits import build_splits, plan_for
 
@@ -620,13 +656,25 @@ def launch_variants(
             if observer_examples < 1:
                 raise ValueError("the observer needs at least one example")
             wanted.append(("observer", None))
+        known = set(config.models) | set(models or {})
+        for model in models or {}:
+            ModelEndpoint.model_validate(models[model])  # type: ignore[index]
+        for sender, receiver in transfer:
+            for name in (sender, receiver):
+                if name not in known:
+                    raise ValueError(f"unknown model {name!r}: configure it or pass it in models")
+            if ">" in sender or ">" in receiver:
+                raise ValueError("model names cannot contain '>'")
+            wanted.append((f"transfer:{sender}>{receiver}", None))
         for r in bases:
             assert r.plan is not None
             for name, probe in wanted:
                 if probe is not None and not probe.applies_to(Arm(r.arm)):
                     continue
-                if name == "observer" and Arm(r.arm) is Arm.CONTROL:
-                    continue  # no messages to observe
+                if Arm(r.arm) is Arm.CONTROL and (
+                    name == "observer" or name.startswith("transfer:")
+                ):
+                    continue  # nothing communicated: nothing to observe or transfer
                 label = r.plan["label"]
                 test = name == "test"
                 run = m.Run(
@@ -646,6 +694,7 @@ def launch_variants(
                         "held_out": held_out if test else [],
                         "probe": probe.as_dict() if probe else None,
                         "examples": observer_examples if name == "observer" else None,
+                        **(_transfer_plan(name, models) if name.startswith("transfer:") else {}),
                     },
                 )
                 s.add(run)
@@ -653,6 +702,28 @@ def launch_variants(
                 log_event(s, run.id, "submitted", {"label": label, "variant": name})
                 created.append(run.id)
     return created
+
+
+def _transfer_plan(name: str, models: dict[str, Any] | None) -> dict[str, Any]:
+    sender, receiver = name.removeprefix("transfer:").split(">", 1)
+    extra = {k: v for k, v in (models or {}).items() if k in (sender, receiver)}
+    return {"variant": "transfer", "pair": [sender, receiver], "models": extra}
+
+
+def onboarding_bytes(s: Session, experiment_id: uuid.UUID, protocol: Any) -> int:
+    """What new agents are handed to use an evolved protocol: its source, its
+    payload schema (canonical JSON, from the registry) and its dictionary."""
+    schema = s.scalar(
+        select(m.ProtocolVersion.schema)
+        .join(m.Population, m.Population.id == m.ProtocolVersion.population_id)
+        .where(
+            m.Population.experiment_id == experiment_id,
+            m.ProtocolVersion.version_hash == protocol.version_hash,
+        )
+        .limit(1)
+    )
+    text = json.dumps(schema or {}, sort_keys=True, separators=(",", ":"))
+    return len(protocol.source.encode()) + len(text.encode()) + len(protocol.dictionary)
 
 
 def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:

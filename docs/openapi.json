@@ -137,6 +137,21 @@
             ],
             "title": "Limit"
           },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models"
+          },
           "observer_examples": {
             "anyOf": [
               {
@@ -154,6 +169,24 @@
               "type": "string"
             },
             "title": "Probes",
+            "type": "array"
+          },
+          "transfer": {
+            "default": [],
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Transfer",
             "type": "array"
           }
         },

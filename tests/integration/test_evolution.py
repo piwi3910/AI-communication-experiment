@@ -410,3 +410,20 @@ def test_competing_populations_are_isolated_and_the_winner_migrates_with_its_byt
         assert decision == mig["decision"]
         if decision == "promote":
             assert Registry(s, lab.store).active(p2) == copy.id
+
+
+def test_the_onboarding_package_is_source_schema_and_dictionary(lab: Lab) -> None:
+    import json
+
+    from ace.launch import onboarding_bytes, protocol_of
+
+    lab.evolve(lab.trials(), Evolution(max_generations=6, plateau_generations=2))
+    with Session(lab.engine) as s:
+        active = Registry(s, lab.store).active(lab.population)
+        assert active is not None
+        v = s.get_one(m.ProtocolVersion, active)
+        protocol = protocol_of(s, lab.store, active)
+        exp = s.get_one(m.Population, lab.population).experiment_id
+        schema = json.dumps(v.schema or {}, sort_keys=True, separators=(",", ":"))
+        expected = len(protocol.source.encode()) + len(schema.encode()) + len(protocol.dictionary)
+        assert onboarding_bytes(s, exp, protocol) == expected > len(protocol.source.encode())

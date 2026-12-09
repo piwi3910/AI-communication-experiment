@@ -416,6 +416,73 @@ def observer(
     return out
 
 
+def transfer(
+    rows: list[dict[str, Any]], seeds: Sequence[int] | None = None
+) -> list[dict[str, Any]]:
+    """Per arm and (sender model, receiver model) pair: how a protocol fares when
+    handed to new agents (``launch_variants(transfer=...)``), against the arm's own
+    run on the same tasks and seeds.
+
+    - accuracy, and its paired difference from the base run;
+    - onboarding bytes: the setup bytes the new agents were charged beyond what
+      the base run paid, per seed (for E, F and G the protocol package);
+    - onboarding tokens: the tokens the new agents spent beyond the base run on
+      the same tasks, per seed, and the per-episode difference with intervals;
+      provider-reported and estimated counts are named, never mixed silently."""
+    out = []
+    by_variant: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        label, sep, rest = r["label"].partition("@transfer:")
+        if sep and ">" in rest:
+            sender, receiver = rest.split(">", 1)
+            by_variant[(label, sender, receiver)].append(r)
+    for (label, sender, receiver), moved in by_variant.items():
+        tested = {(r["task_id"], r["seed"]) for r in moved}
+        base = [r for r in rows if r["label"] == label and (r["task_id"], r["seed"]) in tested]
+        onboarding_bytes: dict[int, float] = {}
+        onboarding_tokens: dict[int, float | None] = {}
+        for seed in sorted({r["seed"] for r in moved}):
+            mine = [r for r in moved if r["seed"] == seed]
+            theirs = [r for r in base if r["seed"] == seed]
+            setup = [r["metrics"].get("bytes.setup") for r in mine + theirs]
+            if all(v is not None for v in setup):
+                onboarding_bytes[seed] = sum(r["metrics"]["bytes.setup"] for r in mine) - sum(
+                    r["metrics"]["bytes.setup"] for r in theirs
+                )
+            tokens = [_tokens(r["metrics"])[0] for r in mine + theirs]
+            onboarding_tokens[seed] = (
+                sum(_tokens(r["metrics"])[0] or 0.0 for r in mine)
+                - sum(_tokens(r["metrics"])[0] or 0.0 for r in theirs)
+                if theirs and all(v is not None for v in tokens)
+                else None
+            )
+        kinds = sorted({_tokens(r["metrics"])[1] for r in moved})
+        diff = paired(base, moved, label, seeds)
+        out.append(
+            {
+                "label": label,
+                "sender_model": sender,
+                "receiver_model": receiver,
+                "transfer": _accuracy(moved),
+                "base": _accuracy(base),
+                "accuracy_difference": diff["accuracy"],
+                "onboarding_bytes": onboarding_bytes,
+                "onboarding_bytes_mean": (
+                    statistics.fmean(onboarding_bytes.values()) if onboarding_bytes else None
+                ),
+                "onboarding_tokens": onboarding_tokens,
+                "onboarding_tokens_mean": (
+                    statistics.fmean(v for v in onboarding_tokens.values() if v is not None)
+                    if any(v is not None for v in onboarding_tokens.values())
+                    else None
+                ),
+                "tokens_difference": diff["tokens"],
+                "token_source": kinds,
+            }
+        )
+    return out
+
+
 def to_jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(r, sort_keys=True, default=str) + "\n" for r in rows)
 
@@ -456,7 +523,11 @@ def report_markdown(
     experiment: m.Experiment, rows: list[dict[str, Any]], summaries: list[ArmSummary]
 ) -> str:
     models = experiment.config.get("models", {})
-    synthetic = any(mdl.get("kind") == "mock" for mdl in models.values())
+    synthetic = any(mdl.get("kind") == "mock" for mdl in models.values()) or any(
+        (m_ or {}).get("kind") == "mock"  # e.g. an endpoint added only for transfer
+        for r in rows
+        for m_ in ((r.get("repro") or {}).get("models") or {}).values()
+    )
     tag = " (SYNTHETIC: mock models)" if synthetic else ""
     lines = [
         f"# Research report: {experiment.name}{tag}",
@@ -620,6 +691,40 @@ def report_markdown(
                 f"({ob['episodes']}) | {_fmt(ob['success_rate'], 2)} {_ci(ob['success_ci'])} | "
                 f"{_fmt(rc['accuracy'], 3)} | {_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} |"
             )
+    moved = transfer(rows, configured_seeds)
+    if moved:
+        lines += [
+            "",
+            "## Transfer: new agents and model pairs",
+            "",
+            "Each arm's protocol handed to new agents (fresh population and memory) on the "
+            "sender and receiver models named, replaying the arm's tasks and seeds. "
+            "Onboarding bytes are the setup bytes charged beyond the arm's own run (for "
+            "E, F and G the protocol package: source, schema, dictionary), per seed; "
+            "onboarding tokens are the tokens spent beyond the arm's own run on the same "
+            "tasks, per seed. Differences are transfer minus the arm's own run.",
+            "",
+            "| Arm | Sender model | Receiver model | Accuracy | Difference | "
+            "Onboarding bytes | Onboarding tokens | Tokens/episode difference | Tokens |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for x in moved:
+            tr, d, tk = x["transfer"], x["accuracy_difference"], x["tokens_difference"]
+            lines.append(
+                f"| {x['label']} | {x['sender_model']} | {x['receiver_model']} | "
+                f"{_fmt(tr['accuracy'], 3)} {_ci(tr['accuracy_ci'])} ({tr['episodes']}) | "
+                f"{_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} | "
+                f"{_fmt(x['onboarding_bytes_mean'], 0)} | {_fmt(x['onboarding_tokens_mean'], 0)} | "
+                f"{_fmt(tk['mean'], 0)} {_ci(tk['ci'], 0)} | {', '.join(x['token_source'])} |"
+            )
+        pairs = sorted({(x["sender_model"], x["receiver_model"]) for x in moved})
+        if len({p for pair in pairs for p in pair}) < 2:
+            lines += [
+                "",
+                "Only one model was available, so cross-model compatibility is measured "
+                "for a single pair: this shows transfer to new agents, not across model "
+                "families.",
+            ]
     lines += [
         "",
         "## Notes",
