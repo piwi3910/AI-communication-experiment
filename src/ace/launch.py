@@ -304,6 +304,7 @@ async def execute(
                 tasks=tasks,
                 population=f"{label}@{variant}/seed-{run.seed}" if variant else None,
             )
+            s.commit()  # never hold a transaction open across model calls (idle timeout)
             done = 0
             started = time.monotonic()
 
@@ -407,6 +408,7 @@ async def _observe(
             tasks=tasks,
             population=f"{label}@observer/seed-{seed}",
         )
+        s.commit()  # never hold a transaction open across model calls (idle timeout)
         started = time.monotonic()
         for i, gid in enumerate(tests, 1):
             await token.check()
