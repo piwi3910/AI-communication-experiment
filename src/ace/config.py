@@ -68,6 +68,9 @@ class TaskSpec(_Strict):
     train: int = Field(gt=0)
     validation: int = Field(gt=0)
     test: int = Field(gt=0)
+    split_seed: int = 0
+    """Seeds the task splits. Every arm and run seed of an experiment shares them."""
+    held_out_fraction: float = Field(default=0.1, ge=0, lt=1)
 
 
 class Budgets(_Strict):
