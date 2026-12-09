@@ -607,6 +607,9 @@ def launch_variants(
       shared convention (English, the fixed format, D's shorthand is lost). ``models``
       adds endpoints the experiment did not configure (config ``models`` entries).
 
+    ``limit`` caps the final test's tasks, and replaying variants (probes, observer,
+    transfer) play only the first ``limit`` of the base run's tasks.
+
     Arms E, F and G reuse the protocol their base run evolved; nothing evolves here."""
     from ace.evaluator.final_test import freeze_run, open_final_test
     from ace.tasks.splits import build_splits, plan_for
@@ -689,7 +692,7 @@ def launch_variants(
                         "variant": name,
                         "base_run": str(r.id),
                         "split": "test" if test else r.plan["split"],
-                        "limit": limit if test else r.plan["limit"],
+                        "limit": limit if test else _first(limit, r.plan["limit"]),
                         "tasks": test_ids if test else r.plan["tasks"],
                         "held_out": held_out if test else [],
                         "probe": probe.as_dict() if probe else None,
@@ -702,6 +705,14 @@ def launch_variants(
                 log_event(s, run.id, "submitted", {"label": label, "variant": name})
                 created.append(run.id)
     return created
+
+
+def _first(limit: int | None, base: int | None) -> int | None:
+    """A replaying variant plays the first ``limit`` of its base run's tasks (all of
+    them without a limit), so every episode still pairs with the base run's."""
+    if limit is None:
+        return base
+    return limit if base is None else min(limit, base)
 
 
 def _transfer_plan(name: str, models: dict[str, Any] | None) -> dict[str, Any]:

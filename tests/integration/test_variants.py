@@ -151,3 +151,21 @@ async def test_transfer_is_reported_per_model_pair_with_onboarding_costs(
     )
     assert "## Transfer: new agents and model pairs" in report
     assert "| A | mock | other |" in report
+
+
+async def test_a_limit_replays_only_the_first_base_tasks(
+    migrated_engine: Engine, evaluator: Engine
+) -> None:
+    config = load_config(CONFIG)
+    eid = launch(migrated_engine, config, labels=["A"], limit=4)
+    await _drain(migrated_engine, evaluator)
+    launch_variants(migrated_engine, eid, probes=[Probe("corrupt", 0.1)], limit=2)
+    await _drain(migrated_engine, evaluator)
+    with Session(migrated_engine) as s:
+        rows = analysis.episode_rows(s, eid)
+    probed = [r for r in rows if r["label"] == "A@corrupt-0.1"]
+    base = [r for r in rows if r["label"] == "A"]
+    assert len(probed) == 2 * len(config.seeds)
+    for seed in config.seeds:  # the first two of the base run's tasks, in its order
+        first = [r["task_id"] for r in base if r["seed"] == seed][:2]
+        assert sorted(r["task_id"] for r in probed if r["seed"] == seed) == sorted(first)

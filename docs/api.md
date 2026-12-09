@@ -72,4 +72,6 @@ A launch registers the experiment and creates the matched task set once (tasks a
   - `version_mismatch` makes the receiver run another protocol version. Arm C swaps msgpack and CBOR. Arms E and F decode with the parent version or the reference codec. Only arms C, E and F are probed this way.
   - A probed episode replays its clean twin (same task and seed). The report's **Robustness** section pairs the two: the accuracy difference with intervals over pairs and over seeds, and how often the receiver could not decode at all.
 
+`limit` caps the final test's tasks. Replaying variants (probes, observer and transfer) play only the first `limit` of their base run's tasks, so they stay paired with it.
+
 If a run's worker dies, the run is requeued and resumes. It skips the tasks it already recorded, and arms E and F keep the protocol their evolution promoted before the interruption, logged as a `resumed` event.
