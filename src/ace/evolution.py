@@ -31,12 +31,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ace.codecs.runner import CodecFailure, CodecRunner
+from ace.codecs.session import Protocol as CodecProtocol
+from ace.codecs.session import ProtocolSession
 from ace.config import Budgets, Evolution, Promotion
 from ace.db import models as m
 from ace.evaluator.candidates import PublicTask, Trial, Trials, evaluate_candidate
 from ace.evaluator.candidates import correct as is_correct
 from ace.evaluator.objectives import Outcome, json_safe, judge
-from ace.mcp.tools import AgentTools, Feedback, frame
+from ace.mcp.tools import AgentTools, Feedback
 from ace.store import ArtifactStore
 
 Sessions = Callable[[], Session]
@@ -71,32 +73,39 @@ class CodecTrials:
         runner: CodecRunner,
         baseline_source: str,
     ) -> None:
-        self.sessions = sessions
+        self.sessions_factory = sessions
         self.store = store
         self.runner = runner
         self.baseline_source = baseline_source
+        self.sessions: dict[uuid.UUID | None, ProtocolSession] = {}
 
-    def _source(self, version_id: uuid.UUID | None) -> tuple[str, str]:
-        if version_id is None:
-            return self.baseline_source, "00" * 32
-        with self.sessions() as s:
-            v = s.get_one(m.ProtocolVersion, version_id)
-            return self.store.get(v.source_artifact_hash).decode(), v.version_hash
+    def _session(self, version_id: uuid.UUID | None) -> ProtocolSession:
+        """One session per protocol, kept across its trials, so a stateful codec
+        accumulates state and pays its dictionary once (on its first trial)."""
+        if version_id not in self.sessions:
+            if version_id is None:
+                protocol = CodecProtocol("00" * 32, self.baseline_source)
+            else:
+                with self.sessions_factory() as s:
+                    v = s.get_one(m.ProtocolVersion, version_id)
+                    source = self.store.get(v.source_artifact_hash).decode()
+                    protocol = CodecProtocol(v.version_hash, source)
+            self.sessions[version_id] = ProtocolSession(protocol, self.runner)
+        return self.sessions[version_id]
 
     def run(self, version_id: uuid.UUID | None, task: PublicTask) -> Trial:
-        source, version_hash = self._source(version_id)
+        session = self._session(version_id)
         if task.family == "record":
             payload = {"record": task.sender_view["record"]}
         else:
             payload = {"target": task.sender_view["target"]}
         started = time.perf_counter()
         try:
-            body = self.runner.encode(source, payload)
-            decoded = self.runner.decode(source, body)
+            d = session.send(payload)
         except CodecFailure as e:
             return Trial(None, 0, 0, time.perf_counter() - started, 0.0, sandbox_error=e.code)
         latency = time.perf_counter() - started
-        wire, _ = frame(version_hash, body)
+        decoded = d.decoded
         if task.family == "record":
             action: dict[str, Any] = {"record": decoded.get("record")}
         else:
@@ -110,7 +119,7 @@ class CodecTrials:
                 None,
             )
             action = {"id": match}
-        return Trial(action, len(wire), 0, latency, 0.0)
+        return Trial(action, len(d.wire) + d.dictionary_bytes, 0, latency, 0.0)
 
 
 @dataclass
@@ -221,7 +230,9 @@ def run_evolution(
             feedback = _train_feedback(ev, population_id, before, sample, metered, number)
             ev.commit()
         for p in participants:
+            used = getattr(p.mutator, "tokens_used", 0)
             p.mutator.act(number, p.tools, p.tools.get_experiment_feedback())
+            spend.tokens += getattr(p.mutator, "tokens_used", 0) - used  # agents' own tokens
         decisions: dict[str, str] = {}
         evaluation_ids: list[str] = []
         with evaluator() as ev:

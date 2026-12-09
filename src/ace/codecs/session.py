@@ -13,10 +13,11 @@ that is what lets a stateful codec learn from earlier messages.
 
 import base64
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ace.codecs.runner import CodecFailure, CodecRunner, canonical
+from ace.codecs.runner import CaseResult, CodecFailure, CodecRunner, RoundTripReport, canonical
 from ace.codecs.validation import is_stateful
 from ace.mcp.tools import frame
 
@@ -113,3 +114,33 @@ class ProtocolSession:
 def describe(protocol: Protocol) -> str:
     """What the sender is told about the protocol: its declared payload schema."""
     return json.dumps(protocol.schema, sort_keys=True) if protocol.schema else "any JSON object"
+
+
+def stateful_round_trip(
+    runner: CodecRunner, source: str, payloads: list[dict[str, Any]]
+) -> RoundTripReport:
+    """Send the payloads in order through two fresh sessions of a stateful codec:
+    the second must produce the same bytes (determinism) and every decode must equal
+    its payload. Each case's encoded size includes the dictionary it was charged."""
+    protocol = Protocol("00" * 32, source)
+    started = time.perf_counter()
+    first, second = ProtocolSession(protocol, runner), ProtocolSession(protocol, runner)
+    cases: list[CaseResult] = []
+    fuel = 0
+    for payload in payloads:
+        raw = len(canonical(payload))
+        try:
+            a = first.send(payload)
+            b = second.send(payload)
+        except CodecFailure as e:
+            cases.append(CaseResult(False, e.code, e.message, raw))
+            break  # the sessions' states are no longer comparable
+        fuel += (a.fuel_used or 0) + (b.fuel_used or 0)
+        size = len(a.wire) - a.framing_bytes + a.dictionary_bytes
+        if a.wire != b.wire:
+            cases.append(CaseResult(False, "E_NONDETERMINISTIC", "encodings differ", raw, size))
+        elif canonical(a.decoded) != canonical(payload):
+            cases.append(CaseResult(False, "E_ROUNDTRIP", "decoded payload differs", raw, size))
+        else:
+            cases.append(CaseResult(True, raw_bytes=raw, encoded_bytes=size))
+    return RoundTripReport(None, "", cases, fuel, time.perf_counter() - started)

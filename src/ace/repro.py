@@ -35,9 +35,15 @@ def task_inputs(task: Task) -> bytes:
     return _canonical({"sender_view": task.sender_view, "receiver_view": task.receiver_view})
 
 
-def protocol_descriptor(config: ExperimentConfig, arm: Arm) -> dict[str, Any]:
+def protocol_descriptor(
+    config: ExperimentConfig, arm: Arm, version_hash: str | None = None
+) -> dict[str, Any]:
     if arm is Arm.CONTROL:
         return {"arm": "control", "channel": "none"}
+    if arm is Arm.D:
+        return {"arm": "D", "channel": "text", "envelope": ENVELOPE_VERSION, "memory": "notes"}
+    if arm in (Arm.E, Arm.F):
+        return {"arm": str(arm), "channel": "agent-codec", "protocol_hash": version_hash}
     if arm in (Arm.A, Arm.B):
         d: dict[str, Any] = {"arm": str(arm), "channel": "text", "envelope": ENVELOPE_VERSION}
         if arm is Arm.B:
@@ -72,7 +78,7 @@ def repro_metadata(
             "max_tokens": endpoint.max_tokens,
         }
         call_seeds[role] = [r.seed for r in records]
-    protocol = protocol_descriptor(config, result.arm)
+    protocol = protocol_descriptor(config, result.arm, result.protocol)
     task = result.task
     source: dict[str, Any]
     if split is None:

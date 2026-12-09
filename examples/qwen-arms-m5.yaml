@@ -1,0 +1,34 @@
+# Arms D, E and F with real agents (ACE-60), next to the baselines, on the record
+# family (it discriminates between protocols better than referential). Run with
+#   ace evolve examples/qwen-arms-m5.yaml --arms E F --matched --limit 10
+# Evolution (E, F) and the matched comparison each stay within `budgets`. The key
+# is read from FASTLLM_API_KEY, never written here.
+name: qwen36-arms-m5
+seeds: [1]
+models:
+  qwen:
+    kind: openai
+    base_url: http://192.168.10.125/v1
+    model: qwen3-6-35b-a3b
+    api_key_env: FASTLLM_API_KEY
+    quantization: NVFP4
+    temperature: 0.0
+    max_tokens: 8192
+roles:
+  sender: qwen
+  receiver: qwen
+task:
+  family: record
+  train: 40
+  validation: 30
+  test: 50
+arms: [control, A, B, C, D, E, F]
+budgets:
+  tokens: 1500000
+  wall_clock_seconds: 5400
+  storage_bytes: 100000000
+  compute_seconds: 5400
+evolution:
+  max_generations: 3
+  plateau_generations: 2
+  train_tasks_per_generation: 6
