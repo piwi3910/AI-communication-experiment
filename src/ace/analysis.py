@@ -483,6 +483,48 @@ def transfer(
     return out
 
 
+def evolution_costs(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
+    """What evolving cost, per base run: the evolution's own spend (agents' tokens,
+    trial tokens and bytes, wall clock), from the last archived generation of each
+    of the run's populations (arm G has several). Paid once, before any episode."""
+    runs = {
+        r.id: r
+        for r in s.scalars(select(m.Run).where(m.Run.experiment_id == experiment_id))
+        if not (r.plan or {}).get("variant")
+    }
+    if not runs:
+        return []
+    last: dict[tuple[uuid.UUID, uuid.UUID], m.Generation] = {}
+    for g in s.scalars(
+        select(m.Generation).where(m.Generation.run_id.in_(runs)).order_by(m.Generation.number)
+    ):
+        last[(g.run_id, g.population_id)] = g  # spend is cumulative within a population
+    per_run: dict[uuid.UUID, dict[str, Any]] = {}
+    for (run_id, _), g in last.items():
+        spend = g.record.get("spend") or {}
+        run = runs[run_id]
+        out = per_run.setdefault(
+            run_id,
+            {
+                "label": label_of(run),
+                "seed": run.seed,
+                "populations": 0,
+                "generations": 0,
+                "tokens": 0.0,
+                "trials": 0,
+                "trial_wire_bytes": 0.0,
+                "wall_clock_seconds": 0.0,
+            },
+        )
+        out["populations"] += 1
+        out["generations"] += g.number + 1
+        out["tokens"] += float(spend.get("tokens") or 0)
+        out["trials"] += int(spend.get("trials") or 0)
+        out["trial_wire_bytes"] += float(spend.get("wire_bytes") or 0)
+        out["wall_clock_seconds"] += float(spend.get("wall_clock_seconds") or 0)
+    return sorted(per_run.values(), key=lambda x: (x["label"], x["seed"]))
+
+
 def to_jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(r, sort_keys=True, default=str) + "\n" for r in rows)
 
@@ -520,7 +562,10 @@ def _ci(ci: tuple[float, float] | None, digits: int = 2) -> str:
 
 
 def report_markdown(
-    experiment: m.Experiment, rows: list[dict[str, Any]], summaries: list[ArmSummary]
+    experiment: m.Experiment,
+    rows: list[dict[str, Any]],
+    summaries: list[ArmSummary],
+    evolution: list[dict[str, Any]] | None = None,
 ) -> str:
     models = experiment.config.get("models", {})
     synthetic = any(mdl.get("kind") == "mock" for mdl in models.values()) or any(
@@ -668,6 +713,44 @@ def report_markdown(
                 f"{_fmt(x['probed']['accuracy'], 3)} | {_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} | "
                 f"{_ci(d['seed_ci'], 3)} | {_fmt(x['undecodable_rate'], 2)} "
                 f"{_ci(x['undecodable_ci'])} |"
+            )
+    if evolution:
+        by_label: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for x in evolution:
+            by_label[x["label"]].append(x)
+        diffs = {s_.label: s_.vs_reference for s_ in summaries if s_.vs_reference}
+        lines += [
+            "",
+            "## One-time evolution cost",
+            "",
+            "Evolving a protocol is paid once, before any episode, and is not in the "
+            "per-episode figures above: the evolving agents' tokens plus the evaluator's "
+            "trial tokens, the trials' bytes and wall clock, summed over a run's "
+            "populations. Break-even is the mean evolution tokens divided by the mean "
+            "per-episode token saving against the reference arm; it is an estimate from "
+            "these runs, not a guarantee.",
+            "",
+            "| Arm | Seeds | Evolution tokens (mean, per seed) | Trial bytes (mean) | "
+            "Wall clock (mean, s) | Token saving per episode vs reference | "
+            "Break-even episodes |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for label, xs in by_label.items():
+            tokens = statistics.fmean(x["tokens"] for x in xs)
+            per_seed = ", ".join(f"{x['tokens']:.0f}" for x in xs)
+            d = (diffs.get(label) or {}).get("tokens", {}).get("mean")
+            saving = -d if d is not None else None
+            if saving is None:
+                even = "missing"
+            elif saving <= 0:
+                even = "never (no per-episode saving)"
+            else:
+                even = f"{tokens / saving:.0f}"
+            lines.append(
+                f"| {label} | {len(xs)} | {tokens:.0f} ({per_seed}) | "
+                f"{_fmt(statistics.fmean(x['trial_wire_bytes'] for x in xs), 0)} | "
+                f"{_fmt(statistics.fmean(x['wall_clock_seconds'] for x in xs), 0)} | "
+                f"{_fmt(saving, 0)} | {even} |"
             )
     obs = observer(rows, configured_seeds)
     if obs:

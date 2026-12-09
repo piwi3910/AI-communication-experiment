@@ -209,3 +209,29 @@ def test_robustness_pairs_probed_episodes_with_their_clean_twins() -> None:
     assert x["undecodable_rate"] == 0.25 and x["undecodable_ci"] is not None
     text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows))
     assert "## Robustness" in text and "| B | corrupt-0.1 |" in text
+
+
+def test_the_report_counts_the_one_time_evolution_cost_and_its_break_even() -> None:
+    def cost(label: str, seed: int, tokens: float) -> dict[str, Any]:
+        return {
+            "label": label,
+            "seed": seed,
+            "populations": 1,
+            "generations": 4,
+            "tokens": tokens,
+            "trials": 84,
+            "trial_wire_bytes": 6000.0,
+            "wall_clock_seconds": 300.0,
+        }
+
+    evolution = [cost("B", 1, 9000), cost("B", 2, 11000), cost("A", 1, 500)]
+    text = analysis.report_markdown(
+        _exp("openai"), ROWS, analysis.summarize(ROWS), evolution=evolution
+    )
+    assert "## One-time evolution cost" in text
+    # B saves 200 tokens per episode against A: 10000 / 200 = 50 episodes to break even
+    assert "| B | 2 | 10000 (9000, 11000) | 6000 | 300 | 200 | 50 |" in text
+    assert "| A | 1 | 500 (500) | 6000 | 300 | missing | missing |" in text  # the reference
+    assert "One-time evolution cost" not in analysis.report_markdown(
+        _exp("openai"), ROWS, analysis.summarize(ROWS)
+    )

@@ -427,3 +427,19 @@ def test_the_onboarding_package_is_source_schema_and_dictionary(lab: Lab) -> Non
         schema = json.dumps(v.schema or {}, sort_keys=True, separators=(",", ":"))
         expected = len(protocol.source.encode()) + len(schema.encode()) + len(protocol.dictionary)
         assert onboarding_bytes(s, exp, protocol) == expected > len(protocol.source.encode())
+
+
+def test_evolution_costs_report_the_archived_spend(lab: Lab) -> None:
+    from ace.analysis import evolution_costs
+
+    lab.evolve(lab.trials(tokens=5), Evolution(max_generations=6, plateau_generations=2))
+    with Session(lab.engine) as s:
+        exp = s.get_one(m.Population, lab.population).experiment_id
+        last = s.scalars(select(m.Generation).order_by(m.Generation.number.desc())).first()
+        assert last is not None
+        (cost,) = evolution_costs(s, exp)
+    spend = last.record["spend"]
+    assert cost["populations"] == 1 and cost["generations"] == last.number + 1
+    assert cost["tokens"] == spend["tokens"] > 0
+    assert cost["trials"] == spend["trials"] > 0
+    assert cost["trial_wire_bytes"] == spend["wire_bytes"]

@@ -185,8 +185,10 @@ def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[s
         e = _get(s, m.Experiment, experiment_id)
         seeds = e.config.get("seeds")
         rows = analysis.episode_rows(s, experiment_id)
+        evolution = analysis.evolution_costs(s, experiment_id)
     return {
         "arms": analysis.summaries_json(analysis.summarize(rows, reference, seeds)),
+        "evolution": evolution,
         "generalization": analysis.generalization(rows),
         "robustness": analysis.robustness(rows, seeds),
         "observer": analysis.observer(rows, seeds),
@@ -201,7 +203,10 @@ def report(experiment_id: uuid.UUID) -> str:
     with session() as s:
         e = _get(s, m.Experiment, experiment_id)
         rows = analysis.episode_rows(s, experiment_id)
-    return analysis.report_markdown(e, rows, analysis.summarize(rows, seeds=e.config.get("seeds")))
+        evolution = analysis.evolution_costs(s, experiment_id)
+    return analysis.report_markdown(
+        e, rows, analysis.summarize(rows, seeds=e.config.get("seeds")), evolution
+    )
 
 
 @router.get(
