@@ -389,8 +389,12 @@ class AgentTools:
         source: str,
         schema: dict[str, Any],
         rationale: str,
+        co_proposers: list[str] | None = None,
     ) -> ProposalResult:
+        """``co_proposers`` makes it a joint proposal: each named peer must accept it
+        with negotiate_protocol before the evaluator will promote it."""
         with self._session() as s:
+            co = sorted({str(self._peer(s, peer)) for peer in co_proposers or []})
             parent = self._version(s, parent_version) if parent_version else None
             p = Registry(s, self.store, actor=f"agent:{self.ctx.agent_id}").propose(
                 self.ctx.population_id,
@@ -406,6 +410,7 @@ class AgentTools:
                         protocol_version_id=p.version_id,
                         parent_version_id=parent.id if parent else None,
                         proposer_agent_id=self.ctx.agent_id,
+                        co_proposers=co,
                         rationale=rationale,
                     )
                 )

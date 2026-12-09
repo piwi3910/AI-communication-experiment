@@ -320,6 +320,9 @@ class Proposal(Base):
     protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
     parent_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
     proposer_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"))
+    co_proposers: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    """Agent ids of a joint proposal's other authors; each must accept it in negotiation
+    before the evaluator will promote it."""
     rationale: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(16), server_default="proposed")
     created_at: Mapped[datetime] = _created()
@@ -359,6 +362,24 @@ class Evaluation(Base):
     accuracy: Mapped[float | None] = mapped_column(Double)
     decision: Mapped[str] = mapped_column(String(16), server_default="pending")
     details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _created()
+
+
+OPERATOR_DECISIONS = ("approve", "decline")
+
+
+class OperatorDecision(Base):
+    """An operator's approval or decline of a pending evaluation (manual approval).
+    The evaluator acts on it; the operator never activates anything directly."""
+
+    __tablename__ = "operator_decisions"
+    __table_args__ = (CheckConstraint(_in("decision", OPERATOR_DECISIONS), name="decision_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    evaluation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evaluations.id"), unique=True)
+    decision: Mapped[str] = mapped_column(String(8))
+    operator: Mapped[str] = mapped_column(String(255))
+    note: Mapped[str] = mapped_column(Text, server_default="")
     created_at: Mapped[datetime] = _created()
 
 

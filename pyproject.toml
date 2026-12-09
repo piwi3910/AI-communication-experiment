@@ -14,6 +14,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pydantic>=2.10",
     "pyyaml>=6",
+    "scipy>=1.14",
     "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.32",
     "wasmtime>=30",
@@ -29,6 +30,7 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "ruff>=0.9",
+    "scipy-stubs>=1.18.1.1",
     "types-pyyaml>=6.0.12.20261206",
 ]
 
@@ -61,4 +63,5 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = ["integration: needs a PostgreSQL at ACE_TEST_DATABASE_URL; skipped without it"]
