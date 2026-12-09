@@ -7,6 +7,7 @@ whenever a generator's output changes (``tests/test_tasks.py`` pins golden hashe
 """
 
 from ace.tasks.base import Task
+from ace.tasks.record import RecordGenerator, RecordSchema
 from ace.tasks.referential import ReferentialGenerator
 
-__all__ = ["ReferentialGenerator", "Task"]
+__all__ = ["RecordGenerator", "RecordSchema", "ReferentialGenerator", "Task"]

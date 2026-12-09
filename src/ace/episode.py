@@ -16,6 +16,7 @@ from typing import Any
 from ace.agents import Agent, Budget, FileMemoryStore, StopReason, Tool
 from ace.agents.runtime import AgentResult, ToolOutcome
 from ace.config import Arm, ExperimentConfig
+from ace.evaluator.scoring import score_referential
 from ace.models import ChatMessage, MockAdapter, ModelAdapter, ToolCall, ToolSpec, build_adapter
 from ace.store import ArtifactStore
 from ace.tasks import ReferentialGenerator, Task
@@ -181,7 +182,7 @@ async def run_episode(
         config_hash=config.config_hash(),
         task=task,
         choice=choice["id"],
-        success=choice["id"] == task.answer["id"],
+        success=score_referential(task.answer, choice["id"]).success,
         messages=sent,
         sender=sender_result,
         receiver=receiver_result,
