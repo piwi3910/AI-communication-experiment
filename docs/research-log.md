@@ -137,3 +137,47 @@ These are real runs: Qwen3.6 played every role on the record family, seed 1.
 - Arm B's 48-byte cap breaks the record.
 - Zstd makes messages this short larger, not smaller.
 - F's amortized bytes exceed its wire bytes: its preset state was charged once (ACE-60, criterion 2).
+
+## 2026-12-10: milestone 7, multi-seed comparison of every arm (ACE-72)
+
+Experiment `7aa59fd5-62ed-4cdf-b313-c58c38111fcf` (config `examples/qwen-multiseed-m7.yaml`, hash `eff67b0e…`). Qwen3.6 (`qwen3-6-35b-a3b`, NVFP4, temperature 0) played both roles through the fastllm gateway. The record family ran 30 validation tasks under seeds 1, 2 and 3, for each of arms control, A, B, C (msgpack with and without zstd), D, E and F. That is 720 episodes, all scored by the evaluator. Every arm saw the same tasks, seeds, model and budgets. Arms E and F first evolved their protocol under each run: 4 generations of 6 training tasks, promotion only through the evaluator on the validation split. The runs went through the worker queue on kw. Four runs were interrupted by deploys and resumed without repeating recorded tasks (their `resumed` events say so).
+
+| Arm                    | Success [95% Wilson] | Field accuracy [95% t] | Wire bytes / success | Tokens / success (provider) | Latency p50 |
+| ---------------------- | -------------------- | ---------------------- | -------------------- | --------------------------- | ----------- |
+| control                | 0.00 [0.00, 0.04]    | 0.231 [0.20, 0.26]     | n/a                  | n/a                         | 13.1 s      |
+| A (English)            | 1.00 [0.96, 1.00]    | 1.000                  | 184.8                | 3027                        | 22.0 s      |
+| B (≤ 48 bytes)         | 0.37 [0.27, 0.47]    | 0.561 [0.49, 0.64]     | 163.4                | 15959                       | 48.1 s      |
+| C msgpack              | 1.00 [0.96, 1.00]    | 1.000                  | 111.6                | 2473                        | 29.9 s      |
+| C msgpack + zstd       | 1.00 [0.96, 1.00]    | 1.000                  | 118.4                | 2453                        | 10.8 s      |
+| D (shorthand)          | 0.86 [0.77, 0.91]    | 0.963 [0.93, 0.99]     | 73.1                 | 4694                        | 18.4 s      |
+| E (evolved, stateless) | 1.00 [0.96, 1.00]    | 1.000                  | 34.1                 | 2252                        | 9.1 s       |
+| F (evolved, stateful)  | 1.00 [0.96, 1.00]    | 1.000                  | 27.3                 | 2299                        | 9.4 s       |
+
+**Paired against A** (same task and seed; 90 pairs per arm). Intervals are 95%, first over pairs, then over the three per-seed means:
+
+- E: −150.7 bytes per message [−156.0, −145.5] / [−167.5, −134.0], −775 tokens per episode [−867, −682], with no accuracy difference.
+- F: −157.5 bytes [−162.8, −152.2] / [−177.8, −137.2], −727 tokens [−825, −630], with no accuracy difference.
+- C msgpack: −73.3 bytes [−78.5, −68.0], with no accuracy difference.
+- D: −122.3 bytes [−128.2, −116.4], but accuracy −0.037 [−0.069, −0.006], and over seeds [−0.147, 0.072], so the loss is not established across seeds. It also costs +989 tokens.
+- B: accuracy −0.439 [−0.515, −0.363] and +2825 tokens. The budget makes the sender retry.
+
+**The one-time cost of evolving** (now in the report, #52). Evolution spent the following per run (evolving agents plus evaluator trials):
+
+| Arm | Mean tokens | Per seed         | Trial bytes | Wall clock | Break-even vs A    |
+| --- | ----------- | ---------------- | ----------- | ---------- | ------------------ |
+| E   | 87.6k       | 66k, 88k, 109k   | 6.3 kB      | 379 s      | about 113 episodes |
+| F   | 139.7k      | 185k, 113k, 121k | 7.6 kB      | 489 s      | about 192 episodes |
+
+This 30-task run does not repay its evolution in tokens. It does repay it in bytes within a few dozen messages.
+
+**Reading it.**
+
+- **With the payload schema defect fixed (#43), both evolved arms communicate perfectly.** They use 82% (E) and 85% (F) fewer bytes than English, and 69% and 76% fewer than msgpack, the strongest fixed baseline.
+- The evolved codecs are hand-rolled binary record layouts (see the M5 entry). F's stateful variant gains another 7 bytes per message, and it charged its preset state on each seed's first message.
+- They are also faster and cheaper per episode than English, because the sender emits a JSON payload instead of prose and the codec does the rest.
+- Arm D gets about halfway to E's byte count with private notes alone. It is slightly less reliable and costs more tokens.
+- **Scope.** This is one model family, one task family (records) and three seeds. The evolved protocols were selected on the same validation split they are compared on here. The sealed test split, held-out combinations, corruption and version-mismatch probes, the observer and the transfer variants are queued on this experiment, and their results get their own entry.
+
+## 2026-12-10: a residual fuel nondeterminism in CI
+
+`tests/sandbox/test_fuel_use_is_deterministic` failed once on CI: three identical encodes reported two distinct fuel counts. It passed on rerun. Locally, 40 identical encodes across 2 sandbox workers all used exactly 991,814,117 fuel. The hash seed is fixed (see the earlier entry), and the guest reads no clock or random source that we know of. The cause is unknown. Until it is found, `fuel_used` is reproducible in almost every run but not guaranteed, and it is listed under limitations. Promotion decisions do not depend on fuel.
