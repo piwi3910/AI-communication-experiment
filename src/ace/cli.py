@@ -397,9 +397,10 @@ def _analyse(args: argparse.Namespace) -> int:
             print(f"no experiment {args.experiment_id}", file=sys.stderr)
             return 2
         rows = analysis.episode_rows(s, experiment.id)
+        evolution = analysis.evolution_costs(s, experiment.id)
     if args.command == "report":
         summaries = analysis.summarize(rows, seeds=experiment.config.get("seeds"))
-        print(analysis.report_markdown(experiment, rows, summaries))
+        print(analysis.report_markdown(experiment, rows, summaries, evolution))
     else:
         sys.stdout.write(analysis.to_csv(rows) if args.format == "csv" else analysis.to_jsonl(rows))
     return 0
