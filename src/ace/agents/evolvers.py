@@ -116,6 +116,21 @@ NEGOTIATE = ToolSpec(
 )
 
 
+class _Loop:
+    """One event loop for an agent's whole life. A model client's connections are
+    bound to the loop they were opened in, so a fresh ``asyncio.run`` per round
+    breaks the second round with "Event loop is closed"."""
+
+    def __init__(self) -> None:
+        self.runner = asyncio.Runner()
+
+    def run(self, coro: Awaitable[Any]) -> Any:
+        return self.runner.run(coro)  # type: ignore[arg-type]
+
+    def close(self) -> None:
+        self.runner.close()
+
+
 @dataclass
 class Review:
     """Platform notification to the peer: candidates the proposer registered."""
@@ -139,6 +154,10 @@ class LLMProposer:
     tokens_used: int = 0
     candidates: list[str] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
+    loop: _Loop = field(default_factory=lambda: _Loop())
+
+    def _run(self, coro: Awaitable[Any]) -> Any:
+        return self.loop.run(coro)
 
     def _cases(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         cases = args.get("public_cases") or self.samples
@@ -178,7 +197,7 @@ class LLMProposer:
             budget=self.budget,
             seed=self.seed + generation,
         )
-        result = asyncio.run(agent.run(self._brief(generation, tools, feedback)))
+        result = self._run(agent.run(self._brief(generation, tools, feedback)))
         self.tokens_used += result.tokens_used
         self.review.pending.extend(proposed)
         self.transcript.append(
@@ -247,6 +266,10 @@ class LLMPeer:
     seed: int = 0
     tokens_used: int = 0
     transcript: list[dict[str, Any]] = field(default_factory=list)
+    loop: _Loop = field(default_factory=lambda: _Loop())
+
+    def _run(self, coro: Awaitable[Any]) -> Any:
+        return self.loop.run(coro)
 
     def act(self, generation: int, tools: AgentTools, feedback: Feedback) -> None:
         if not self.review.pending:
@@ -290,7 +313,7 @@ class LLMPeer:
             budget=self.budget,
             seed=self.seed + generation,
         )
-        result = asyncio.run(agent.run(json.dumps({"round": generation, "candidates": pending})))
+        result = self._run(agent.run(json.dumps({"round": generation, "candidates": pending})))
         self.tokens_used += result.tokens_used
         self.transcript.append(
             {
