@@ -23,7 +23,7 @@ promotion decision.
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
 from sqlalchemy import func, select, update
@@ -73,7 +73,7 @@ class CandidateResult:
     verdict: Verdict | None = None
 
 
-def _correct(family: str, answer: dict[str, Any], action: dict[str, Any] | None) -> bool:
+def correct(family: str, answer: dict[str, Any], action: dict[str, Any] | None) -> bool:
     action = action or {}
     if family == "referential":
         choice = action.get("id")
@@ -191,7 +191,7 @@ def evaluate_candidate(
             out.append(
                 Outcome(
                     str(task.id),
-                    _correct(task.family, answers[task.id], trial.action),
+                    correct(task.family, answers[task.id], trial.action),
                     trial.wire_bytes,
                     trial.tokens,
                     trial.latency_seconds,
@@ -210,6 +210,9 @@ def evaluate_candidate(
         baseline_one_time_bytes=sum(baseline_costs.values()),
     )
     extra = {
+        # every per-task measurement, so the decision can be replayed exactly
+        "outcomes": {"baseline": [asdict(o) for o in base], "candidate": [asdict(o) for o in cand]},
+        "baseline_one_time_bytes": baseline_costs,
         "baseline_version_id": str(baseline_id) if baseline_id else None,
         "one_time_bytes": costs,
         "tasks": len(tasks),

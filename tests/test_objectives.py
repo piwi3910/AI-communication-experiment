@@ -83,3 +83,13 @@ def test_tasks_must_pair_exactly() -> None:
     with pytest.raises(ValueError, match="same validation tasks"):
         judge(run(ALL, 1), run(ALL[:-1], 1), Promotion())
     assert math.isinf(accuracy_floor(run([True], 1), run([False], 1), Promotion()).lower_bound)
+
+
+def test_details_are_json_safe_even_with_infinite_bounds() -> None:
+    import json
+
+    v = judge(run([True], 0), run([True], 5), Promotion())
+    details = v.details()
+    json.dumps(details, allow_nan=False)
+    assert details["accuracy"]["lower_bound"] == "-inf"
+    assert details["objectives"]["wire_bytes"]["relative"] == "-inf"

@@ -72,16 +72,32 @@ class Verdict:
     pareto: dict[str, bool] = field(default_factory=dict)
 
     def details(self) -> dict[str, Any]:
-        return {
-            "reasons": self.reasons,
-            "accuracy": {**asdict(self.accuracy), "passed": self.accuracy.passed},
-            "objectives": {
-                k: {"baseline": v.baseline, "candidate": v.candidate, "relative": v.relative}
-                for k, v in self.objectives.items()
-            },
-            "weighted_improvement": self.improvement,
-            "pareto_optimal": self.pareto,
-        }
+        """JSON-safe: infinities (one task, a zero baseline) become strings."""
+        details: dict[str, Any] = json_safe(
+            {
+                "reasons": self.reasons,
+                "accuracy": {**asdict(self.accuracy), "passed": self.accuracy.passed},
+                "objectives": {
+                    k: {"baseline": v.baseline, "candidate": v.candidate, "relative": v.relative}
+                    for k, v in self.objectives.items()
+                },
+                "weighted_improvement": self.improvement,
+                "pareto_optimal": self.pareto,
+            }
+        )
+        return details
+
+
+def json_safe(value: Any) -> Any:
+    """Replace non-finite floats with "inf", "-inf" or "nan", recursively, so the
+    value fits JSON and PostgreSQL jsonb."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_safe(v) for v in value]
+    return value
 
 
 def accuracy_floor(

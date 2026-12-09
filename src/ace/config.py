@@ -141,6 +141,16 @@ class Promotion(_Strict):
         return self
 
 
+class Evolution(_Strict):
+    """The bounded generation loop (ace.evolution). It stops at the first limit hit:
+    ``max_generations``, the run budget (tokens or wall clock), or ``plateau_generations``
+    generations in a row without a promotion."""
+
+    max_generations: int = Field(default=5, ge=1, le=1000)
+    plateau_generations: int = Field(default=2, ge=1)
+    train_tasks_per_generation: int = Field(default=8, ge=1)
+
+
 class ExperimentConfig(_Strict):
     version: Literal[1] = 1
     name: str = Field(min_length=1)
@@ -152,6 +162,7 @@ class ExperimentConfig(_Strict):
     budgets: Budgets
     arm_settings: ArmSettings = ArmSettings()
     promotion: Promotion = Promotion()
+    evolution: Evolution = Evolution()
 
     @model_validator(mode="after")
     def _roles_name_models(self) -> Self:
