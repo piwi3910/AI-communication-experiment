@@ -12,6 +12,7 @@ split, identical for every arm.
 
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
@@ -51,23 +52,36 @@ def evolve_arm(
     store: ArtifactStore,
     runner: CodecRunner,
     out: Path,
+    experiment_id: uuid.UUID | None = None,
+    run_id: uuid.UUID | None = None,
+    checkpoint: Callable[[], None] | None = None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
+    """Evolve one arm's protocol. Creates its own experiment and run unless given
+    those of a launched run (``ace.launch``), whose generations then show live."""
     owner = sessionmaker(create_engine(owner_url))
     evaluator = sessionmaker(create_engine(evaluator_url))
     agent_sessions = sessionmaker(create_engine(agent_url))
     splits = build_splits(plan_for(config.task))
-    seed = config.seeds[0]
+    seed = config.seeds[0] if seed is None else seed
     ids: dict[str, list[uuid.UUID]] = {"train": [], "validation": []}
     with owner() as s, s.begin():
-        exp = m.Experiment(
+        if experiment_id is None:
+            exp = m.Experiment(
+                id=uuid.uuid4(),
+                name=f"{config.name}/evolve-{arm}",
+                config=config.resolved(),
+                config_hash=config.config_hash(),
+            )
+            s.add(exp)
+            s.flush()
+        else:
+            exp = s.get_one(m.Experiment, experiment_id)
+        population = m.Population(
             id=uuid.uuid4(),
-            name=f"{config.name}/evolve-{arm}",
-            config=config.resolved(),
-            config_hash=config.config_hash(),
+            experiment_id=exp.id,
+            name=f"{arm}/seed-{seed}" + ("/evolution" if experiment_id else ""),
         )
-        s.add(exp)
-        s.flush()
-        population = m.Population(id=uuid.uuid4(), experiment_id=exp.id, name=f"{arm}/seed-{seed}")
         s.add(population)
         s.flush()
         proposer_id, peer_id = uuid.uuid4(), uuid.uuid4()
@@ -87,16 +101,19 @@ def evolve_arm(
                 model=config.models[config.roles.receiver].model,
             )
         )
-        run = m.Run(
-            id=uuid.uuid4(),
-            experiment_id=exp.id,
-            arm=arm,
-            seed=seed,
-            config_hash=config.config_hash(),
-            idempotency_key=uuid.uuid4().hex,
-        )
-        s.add(run)
-        s.flush()
+        if run_id is None:
+            run = m.Run(
+                id=uuid.uuid4(),
+                experiment_id=exp.id,
+                arm=arm,
+                seed=seed,
+                config_hash=config.config_hash(),
+                idempotency_key=uuid.uuid4().hex,
+            )
+            s.add(run)
+            s.flush()
+        else:
+            run = s.get_one(m.Run, run_id)
         for split, items in (("train", splits.train), ("validation", splits.validation)):
             for st in items:
                 t = st.task
@@ -158,6 +175,7 @@ def evolve_arm(
         rules=config.promotion,
         settings=config.evolution,
         budgets=config.budgets,
+        checkpoint=checkpoint,
     )
     with owner() as s:
         reg = Registry(s, store)
@@ -175,6 +193,7 @@ def evolve_arm(
     return {
         "arm": arm,
         "experiment_id": str(experiment_id),
+        "population_id": str(population_id),
         "stop_reason": result.stop_reason,
         "generations": [
             asdict(g) | {"active_before": str(g.active_before), "active_after": str(g.active_after)}

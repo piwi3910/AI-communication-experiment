@@ -6,6 +6,9 @@
   so two workers never take the same run, executes it, and heartbeats while it does.
 - ``request_cancel`` cancels a pending run at once and asks a running one to stop;
   the executor checks between episodes and the run ends ``cancelled``.
+- ``request_pause`` and ``request_resume`` hold a running run between units of
+  work: it is ``paused`` until resumed or cancelled.
+- Every request and every effect is logged in ``run_events`` (append-only).
 - ``recover`` finds runs whose worker stopped heartbeating (a crash or restart):
   each goes back to pending to be resumed, or is marked failed once its attempts
   are used up. No run is left ``running`` forever.
@@ -25,7 +28,7 @@ from sqlalchemy import Engine, Interval, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from ace.db.models import Run
+from ace.db.models import Run, RunEvent
 
 
 @dataclass(frozen=True)
@@ -41,19 +44,47 @@ class Cancelled(Exception):
     """Raised by ``CancelToken.check`` when the run was asked to stop."""
 
 
+def log_event(
+    s: Session, run_id: uuid.UUID, kind: str, detail: dict[str, object] | None = None
+) -> None:
+    s.add(RunEvent(run_id=run_id, kind=kind, detail=detail or {}))
+
+
 class CancelToken:
-    def __init__(self, engine: Engine, run_id: uuid.UUID) -> None:
+    def __init__(self, engine: Engine, run_id: uuid.UUID, poll_seconds: float = 1.0) -> None:
         self._engine = engine
         self.run_id = run_id
+        self.poll_seconds = poll_seconds
 
-    def _requested(self) -> bool:
+    def _flags(self) -> tuple[bool, bool]:
         with Session(self._engine) as s:
-            return bool(s.scalar(select(Run.cancel_requested).where(Run.id == self.run_id)))
+            row = s.execute(
+                select(Run.cancel_requested, Run.pause_requested).where(Run.id == self.run_id)
+            ).one()
+            return bool(row[0]), bool(row[1])
+
+    def _set(self, status: str, event: str) -> None:
+        with Session(self._engine) as s, s.begin():
+            s.execute(update(Run).where(Run.id == self.run_id).values(status=status))
+            log_event(s, self.run_id, event)
 
     async def check(self) -> None:
-        """Call between units of work; raises ``Cancelled`` if a stop was requested."""
-        if await asyncio.to_thread(self._requested):
+        """Call between units of work. Raises ``Cancelled`` if a stop was requested;
+        while a pause is requested, waits (status ``paused``) until resumed."""
+        cancel, pause = await asyncio.to_thread(self._flags)
+        if cancel:
             raise Cancelled
+        if not pause:
+            return
+        await asyncio.to_thread(self._set, "paused", "paused")
+        while True:
+            await asyncio.sleep(self.poll_seconds)
+            cancel, pause = await asyncio.to_thread(self._flags)
+            if cancel:
+                raise Cancelled
+            if not pause:
+                await asyncio.to_thread(self._set, "running", "resumed")
+                return
 
 
 Executor = Callable[[Run, CancelToken], Awaitable[None]]
@@ -96,17 +127,40 @@ def request_cancel(engine: Engine, run_id: uuid.UUID) -> str:
         )
         s.execute(
             update(Run)
-            .where(Run.id == run_id, Run.status == "running")
+            .where(Run.id == run_id, Run.status.in_(("running", "paused")))
             .values(cancel_requested=True)
         )
         status = s.scalar(select(Run.status).where(Run.id == run_id))
+        log_event(s, run_id, "cancel_requested")
+        if status == "cancelled":
+            log_event(s, run_id, "cancelled", {"before_start": True})
         return str(status)
+
+
+def request_pause(engine: Engine, run_id: uuid.UUID) -> str:
+    """Ask a pending or running run to hold before its next unit of work."""
+    return _flag(engine, run_id, pause=True)
+
+
+def request_resume(engine: Engine, run_id: uuid.UUID) -> str:
+    return _flag(engine, run_id, pause=False)
+
+
+def _flag(engine: Engine, run_id: uuid.UUID, *, pause: bool) -> str:
+    with Session(engine) as s, s.begin():
+        s.execute(
+            update(Run)
+            .where(Run.id == run_id, Run.status.in_(("pending", "running", "paused")))
+            .values(pause_requested=pause)
+        )
+        log_event(s, run_id, "pause_requested" if pause else "resume_requested")
+        return str(s.scalar(select(Run.status).where(Run.id == run_id)))
 
 
 def recover(engine: Engine, stale_after: timedelta, max_attempts: int = 3) -> dict[str, int]:
     """Requeue or fail runs whose worker stopped heartbeating."""
     cutoff = func.now() - literal(stale_after, Interval)
-    stale = (Run.status == "running") & (Run.heartbeat_at < cutoff)
+    stale = Run.status.in_(("running", "paused")) & (Run.heartbeat_at < cutoff)
     with Session(engine) as s, s.begin():
         failed = s.execute(
             update(Run)
@@ -181,10 +235,18 @@ class Worker:
                 .values(status=status, error=error, finished_at=func.now())
             )
 
+    def _event(self, run_id: uuid.UUID, kind: str, detail: dict[str, object] | None = None) -> None:
+        with Session(self.engine) as s, s.begin():
+            log_event(s, run_id, kind, detail)
+
     async def _heartbeat(self, run_id: uuid.UUID) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_seconds)
             await asyncio.to_thread(self._beat, run_id)
+
+    def _status(self, run_id: uuid.UUID) -> str:
+        with Session(self.engine) as s:
+            return str(s.scalar(select(Run.status).where(Run.id == run_id)))
 
     async def run_once(self) -> uuid.UUID | None:
         """Claim and execute one pending run. Returns its id, or None if none waited."""
@@ -196,10 +258,13 @@ class Worker:
             await self.execute(run, CancelToken(self.engine, run.id))
         except Cancelled:
             await asyncio.to_thread(self._finish, run.id, "cancelled", "cancelled by request")
+            await asyncio.to_thread(self._event, run.id, "cancelled")
         except Exception as e:
             await asyncio.to_thread(self._finish, run.id, "failed", f"{type(e).__name__}: {e}")
         else:
             await asyncio.to_thread(self._finish, run.id, "succeeded", None)
         finally:
             beat.cancel()
+        status = await asyncio.to_thread(self._status, run.id)
+        await asyncio.to_thread(self._event, run.id, "finished", {"status": status})
         return run.id

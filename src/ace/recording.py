@@ -133,6 +133,27 @@ class Recorder:
         self._experiment: m.Experiment | None = None
         self._runs: dict[tuple[str, int], tuple[uuid.UUID, dict[str, m.Agent]]] = {}
         self._tasks: dict[str, uuid.UUID] = {}
+        self._adopted: dict[tuple[str, int], uuid.UUID] = {}
+
+    @classmethod
+    def for_launched_run(
+        cls,
+        session: Session,
+        config: ExperimentConfig,
+        store: ArtifactStore,
+        *,
+        experiment: m.Experiment,
+        run_id: uuid.UUID,
+        label: str,
+        seed: int,
+        tasks: dict[str, uuid.UUID],
+    ) -> "Recorder":
+        """Record into an experiment, run and tasks that ``ace.launch`` created."""
+        recorder = cls(session, config, store)
+        recorder._experiment = experiment
+        recorder._adopted[(label, seed)] = run_id
+        recorder._tasks.update(tasks)
+        return recorder
 
     @property
     def experiment_id(self) -> uuid.UUID:
@@ -155,11 +176,15 @@ class Recorder:
         if key not in self._runs:
             experiment_id = self.experiment_id
             assert self._experiment is not None
-            run = new_run(self._experiment, config, result.arm, result.seed)
-            run.id = run_id or uuid.uuid4()
-            run.idempotency_key = f"{experiment_id}:{label}:{result.seed}"
-            run.status = "succeeded"
-            self.session.add(run)
+            if key in self._adopted:
+                run_id = self._adopted[key]
+            else:
+                run = new_run(self._experiment, config, result.arm, result.seed)
+                run.id = run_id or uuid.uuid4()
+                run.idempotency_key = f"{experiment_id}:{label}:{result.seed}"
+                run.status = "succeeded"
+                self.session.add(run)
+                run_id = run.id
             population = m.Population(
                 id=uuid.uuid4(), experiment_id=experiment_id, name=f"{label}/seed-{result.seed}"
             )
@@ -171,7 +196,8 @@ class Recorder:
             }
             self.session.add_all(agents.values())
             self.session.flush()
-            self._runs[key] = (run.id, agents)
+            assert run_id is not None
+            self._runs[key] = (run_id, agents)
         return self._runs[key]
 
     def _task(self, result: EpisodeResult, split: str) -> uuid.UUID:

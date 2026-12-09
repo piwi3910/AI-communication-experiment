@@ -7,3 +7,4 @@ source "$here/kw.env"
 image="${1:?usage: apply.sh IMAGE}"
 sed "s#image: IMAGE#image: $image#" "$here/manifests.yaml" | kubectl --context "$KW_CONTEXT" apply -f -
 kubectl --context "$KW_CONTEXT" -n "$KW_NAMESPACE" rollout status deploy/ace --timeout=300s
+kubectl --context "$KW_CONTEXT" -n "$KW_NAMESPACE" rollout status deploy/ace-worker --timeout=300s

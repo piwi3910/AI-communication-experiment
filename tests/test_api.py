@@ -30,6 +30,7 @@ def _routes() -> list[tuple[str, str]]:
         "{version_id}": ID,
         "{version_hash}": "ab" * 32,
         "{fmt}": "csv",
+        "{action}": "pause",
     }
     out = []
     for path, ops in web.app.openapi()["paths"].items():

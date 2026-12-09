@@ -22,23 +22,37 @@ kubectl --context kw -n ace get secret ace-env -o jsonpath='{.data.ACE_ADMIN_TOK
 
 ## Operations
 
-| Method and path                                   | What                                                                  |
-| ------------------------------------------------- | --------------------------------------------------------------------- |
-| `GET /api/experiments`, `POST /api/experiments`   | List experiments, or register one from a config (validated)           |
-| `GET /api/experiments/{id}`                       | Config, runs (label, arm, seed, status), populations                  |
-| `GET /api/experiments/{id}/comparison`            | Per-arm summary with confidence intervals, paired differences, Pareto |
-| `GET /api/experiments/{id}/export.csv` / `.jsonl` | One row per episode: score, every metric, reproducibility metadata    |
-| `GET /api/experiments/{id}/report.md`             | Markdown research report (labelled synthetic for mock models)         |
-| `GET /api/runs/{id}`                              | Status, episodes and evolution generations                            |
-| `GET /api/episodes/{id}/trace`                    | Messages raw (with byte counts) and as decoded for the receiver       |
-| `POST /api/episodes/{id}/replay`                  | Replays the episode from its trace and reports whether it is faithful |
-| `GET /api/populations/{id}/lineage`               | Every protocol version with parent, status and evaluation decision    |
-| `GET /api/protocols/{id}`                         | Source and unified diff against its parent                            |
-| `GET /api/evaluations?population_id=`             | Evaluation records with evidence (evaluator and operators)            |
-| `GET /api/agent/protocols/{hash}?population_id=`  | The agent-scoped protocol view                                        |
+| Method and path                                   | What                                                                                                                  |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/experiments`, `POST /api/experiments`   | List experiments, or register one from a config (validated)                                                           |
+| `GET /api/experiments/{id}`                       | Config, runs (label, arm, seed, status), populations                                                                  |
+| `GET /api/experiments/{id}/comparison`            | Per-arm summary with confidence intervals, paired differences, Pareto                                                 |
+| `GET /api/experiments/{id}/export.csv` / `.jsonl` | One row per episode: score, every metric, reproducibility metadata                                                    |
+| `GET /api/experiments/{id}/report.md`             | Markdown research report (labelled synthetic for mock models)                                                         |
+| `POST /api/experiments/launch`                    | Register an experiment and queue one run per arm label and seed (body: `config`, optional `labels`, `limit`, `split`) |
+| `GET /api/experiments/{id}/progress`              | Per run: status, episodes done of planned, latest generation                                                          |
+| `GET /api/experiments/{id}/events`                | Server-sent `progress` events whenever a run changes; `done` when all finish                                          |
+| `POST /api/runs/{id}/pause` / `resume` / `cancel` | Takes effect between episodes or generations; recorded as run events                                                  |
+| `GET /api/runs/{id}/events`                       | The run's append-only event log (submitted, pause, resume, cancel, episode, generation, finished)                     |
+| `GET /api/runs/{id}`                              | Status, episodes and evolution generations                                                                            |
+| `GET /api/episodes/{id}/trace`                    | Messages raw (with byte counts) and as decoded for the receiver                                                       |
+| `POST /api/episodes/{id}/replay`                  | Replays the episode from its trace and reports whether it is faithful                                                 |
+| `GET /api/populations/{id}/lineage`               | Every protocol version with parent, status and evaluation decision                                                    |
+| `GET /api/protocols/{id}`                         | Source and unified diff against its parent                                                                            |
+| `GET /api/evaluations?population_id=`             | Evaluation records with evidence (evaluator and operators)                                                            |
+| `GET /api/agent/protocols/{hash}?population_id=`  | The agent-scoped protocol view                                                                                        |
 
 The same report and exports are available offline: `ace report EXPERIMENT_ID` and `ace export EXPERIMENT_ID --format csv|jsonl`, both using `ACE_DATABASE_URL`.
 
 ## Artifacts
 
 When `ACE_DATABASE_URL` is set, artifacts (traces, codec sources, frames) are stored in the table `artifact_blobs`. The table is content-addressed and immutable, enforced by a trigger, so traces from Jobs on kw are readable by the app. Without a database URL, artifacts go to a local `FileStore`.
+
+## Launched runs
+
+A launch registers the experiment and creates the matched task set once (tasks and their separately stored answers). It then queues one run per arm label and seed, each with a `plan` naming its tasks. The `ace-worker` Deployment executes queued runs one at a time:
+
+- Arms E and F first evolve their protocol under the run, so its generations show live.
+- Each episode is recorded and scored by the evaluator as soon as it ends.
+- Each run gets the configured budget.
+- If a worker stops heartbeating, its run is requeued, or failed after three attempts.
