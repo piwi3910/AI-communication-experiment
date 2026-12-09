@@ -64,3 +64,18 @@ def validate_source(source: str) -> list[Problem]:
         elif isinstance(node, ast.Name) and node.id.startswith("__") and node.id != "__name__":
             problems.append(Problem("forbidden", f"dunder name {node.id!r}", line))
     return problems
+
+
+def is_stateful(source: str) -> bool:
+    """True when the source declares ``STATEFUL = True`` at top level."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "STATEFUL" for t in n.targets)
+        and isinstance(n.value, ast.Constant)
+        and n.value.value is True
+        for n in tree.body
+    )
