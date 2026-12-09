@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6",
     "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.32",
+    "wasmtime>=30",
     "zstandard>=0.23",
 ]
 

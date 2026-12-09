@@ -39,9 +39,14 @@ jobs:
           enable-cache: true
       - name: Install
         run: uv sync --frozen
+
+      - name: Fetch the pinned WASI runtime for the codec sandbox
+        run: uv run ace runtime fetch
       - name: Lint and type check
         run: make lint
       - name: Test
+        env:
+          ACE_REQUIRE_SANDBOX: "1"
         run: make test
       - name: Mock end-to-end episode
         run: uv run ace run examples/mock-episode.yaml --no-db
