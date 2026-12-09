@@ -22,7 +22,7 @@ The project is a uv-managed Python 3.13 package (`src/ace`, tests in `tests/`).
 
 The project is a research platform. It tests whether frozen LLM agents (no weight changes) can evolve a shared communication protocol through tools: dictionaries, grammars and executable codecs. The protocol that evolves is the thing being studied. The goal is not a chatbot or a compression library.
 
-Stack, decided 2026-12-09. This overrides the brief's Go, React and WebAssembly defaults; the reasons are in Orbit decision records ACE-ADR-1 to ACE-ADR-4.
+Stack, decided 2026-12-09. This overrides the brief's Go, React and WebAssembly defaults; the reasons are in Orbit decision records ACE-ADR-1 to ACE-ADR-5.
 
 - **Everything is Python:** controller, agent runtime, evaluator, MCP service, CLI and analysis (pandas and scipy for the statistics).
 - **Dashboard:** FastAPI + HTMX, served by the same app as the REST API, with Plotly charts.
@@ -30,7 +30,7 @@ Stack, decided 2026-12-09. This overrides the brief's Go, React and WebAssembly 
 - **Artifacts:** content-addressed immutable storage.
 - **Codecs:** agents write them in Python. They run in a hardened container or gVisor sandbox with wall-clock, memory and output limits and no network, filesystem or secrets. The limits are wall-clock, not a deterministic step count, so record codec timeouts as a reproducibility limitation.
 - **Models:** Qwen through the fastllm proxy's OpenAI-compatible gateway (`http://192.168.10.125/v1`, bearer key required). Never call the DGX Spark directly. `fastllm.kw.watteel.lab` is the proxy's admin API, not the gateway.
-- **Local deployment:** Docker Compose.
+- **Hosting:** the kw Kubernetes cluster (`kubectl --context kw`), never local Docker (ACE-ADR-5). The app runs in namespace `ace`. PostgreSQL is database `ace` (role `ace`) on the shared CloudNativePG cluster `shared-pg`, with credentials in the Secret `ace-pg` in namespace `shared-pg`. Images are built with the cluster's BuildKit and pushed to `ant.kw.watteel.lab`. From the Mac, reach cluster services with `kubectl port-forward`; unit tests need none of them.
 
 The seven components and how they relate:
 
