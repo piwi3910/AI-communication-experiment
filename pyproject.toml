@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "Emergent agent communication laboratory: frozen LLM agents evolving a shared protocol through tools."
 readme = "README.md"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "alembic>=1.14",
+    "psycopg[binary]>=3.2",
+    "sqlalchemy>=2.0",
+]
 
 [project.scripts]
 ace = "ace.cli:main"
@@ -39,3 +43,4 @@ mypy_path = "src"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+markers = ["integration: needs a PostgreSQL at ACE_TEST_DATABASE_URL; skipped without it"]
