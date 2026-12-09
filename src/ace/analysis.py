@@ -30,8 +30,8 @@ CONFIDENCE = 0.95
 
 def label_of(run: m.Run) -> str:
     """The arm label a run was recorded under (``experiment:label:seed``)."""
-    parts = run.idempotency_key.split(":")
-    return parts[1] if len(parts) == 3 else run.arm
+    parts = run.idempotency_key.split(":")  # the label itself may contain colons
+    return ":".join(parts[1:-1]) if len(parts) >= 3 else run.arm
 
 
 def episode_rows(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -141,6 +141,7 @@ class ArmSummary:
     label: str
     episodes: int
     scored: int
+    successes: int
     success_rate: float | None
     success_ci: tuple[float, float] | None
     accuracy: float | None
@@ -180,6 +181,7 @@ def summarize(rows: list[dict[str, Any]], reference: str | None = None) -> list[
             label=lab,
             episodes=len(rs),
             scored=len(scored),
+            successes=len(succ),
             success_rate=len(succ) / len(scored) if scored else None,
             success_ci=wilson(len(succ), len(scored)),
             accuracy=statistics.fmean(acc) if acc else None,
@@ -330,10 +332,14 @@ def report_markdown(
     ]
     for a in summaries:
         lat = a.latency
+
+        def per(v: float | None, digits: int = 1, a: ArmSummary = a) -> str:
+            return "n/a (no successes)" if a.successes == 0 else _fmt(v, digits)
+
         lines.append(
             f"| {a.label} | {a.episodes} | {_fmt(a.success_rate, 2)} | {_ci(a.success_ci)} | "
-            f"{_fmt(a.accuracy, 3)} {_ci(a.accuracy_ci)} | {_fmt(a.wire_bytes_per_success)} | "
-            f"{_fmt(a.amortized_bytes_per_success)} | {_fmt(a.tokens_per_success, 0)} "
+            f"{_fmt(a.accuracy, 3)} {_ci(a.accuracy_ci)} | {per(a.wire_bytes_per_success)} | "
+            f"{per(a.amortized_bytes_per_success)} | {per(a.tokens_per_success, 0)} "
             f"({a.token_provenance}) | {_fmt(lat['p50'], 2)} / {_fmt(lat['p95'], 2)} / "
             f"{_fmt(lat['p99'], 2)} | {_fmt(a.total_cost, 4)} | "
             f"{'yes' if a.pareto_optimal else 'no'} |"
@@ -364,8 +370,9 @@ def report_markdown(
         "successful episodes; the provenance column says whether the provider reported "
         "them or they were estimated. Missing metrics are shown as missing, never zero.",
         "- Cost is missing unless every model has list prices configured.",
-        "- Pareto: not dominated on amortized bytes, tokens per success, median latency "
-        "and error rate.",
+        "- Pareto: not dominated on mean amortized bytes, tokens per success, median "
+        "latency and error rate, using only the objectives every arm measured (an arm "
+        "with no successes has no tokens per success, so tokens then drop out).",
         "",
     ]
     return "\n".join(lines)
