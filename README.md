@@ -24,6 +24,10 @@ export ACE_DATABASE_URL=postgresql+psycopg://ace:PASSWORD@127.0.0.1:15432/ace?gs
 uv run ace run examples/baseline-qwen.yaml
 ```
 
+## Deployment
+
+The app runs on the kw cluster at `https://ace.kw.watteel.lab` (ACE-ADR-5). See `deploy/kw/`: `secrets.sh` creates the app's Secret from shared-pg and the keychain, `build.sh` builds the image on kw's BuildKit and pushes it to Ant, and `apply.sh IMAGE` deploys it. Migrations run in an init container.
+
 ## Development
 
 | Task                | Command                                      |
