@@ -141,6 +141,7 @@ async def execute(
         from ace.db import shared_engine
 
         evaluator = shared_engine(evaluator_url)
+    _score_unscored(engine, evaluator, run.id)
     if plan.get("variant") == "observer":
         await _observe(run, token, plan, config, experiment, store, evaluator)
         return
@@ -493,6 +494,32 @@ async def _observe(
                 },
             )
             s.commit()
+
+
+def _score_unscored(engine: Engine, evaluator: Engine, run_id: uuid.UUID) -> None:
+    """A resumed run: score the episodes it recorded but whose scoring was cut off
+    by the interruption (they are skipped as recorded, so nothing else would)."""
+    from sqlalchemy import exists
+
+    from ace.evaluator.service import score_episode
+
+    with Session(engine) as s:
+        unscored = list(
+            s.scalars(
+                select(m.Episode.id).where(
+                    m.Episode.run_id == run_id,
+                    ~exists(select(m.Score.episode_id).where(m.Score.episode_id == m.Episode.id)),
+                )
+            )
+        )
+    if not unscored:
+        return
+    for episode_id in unscored:
+        with Session(evaluator) as es, es.begin():
+            score_episode(es, episode_id)
+    with Session(engine) as s:
+        log_event(s, run_id, "resumed", {"scored_late": len(unscored)})
+        s.commit()
 
 
 def _evolved(

@@ -234,3 +234,37 @@ async def test_an_operator_retries_a_failed_run_and_it_resumes(
             )
         ).all()
         assert {"retry": True, "previous_error": "no slots"} in retried
+
+
+async def test_a_resumed_run_scores_what_the_interruption_left_unscored(
+    migrated_engine: Engine, evaluator: Engine
+) -> None:
+    from sqlalchemy import delete, update
+
+    eid = launch(migrated_engine, load_config(CONFIG), labels=["A"], limit=3)
+    worker = _worker(migrated_engine, evaluator)
+    while await worker.run_once() is not None:
+        pass
+    with Session(migrated_engine) as s, s.begin():  # died between recording and scoring
+        run_id = s.scalars(select(m.Run.id).where(m.Run.experiment_id == eid)).first()
+        assert run_id is not None
+        last = s.scalars(
+            select(m.Episode.id).where(m.Episode.run_id == run_id).order_by(m.Episode.started_at)
+        ).all()[-1]
+        s.execute(delete(m.Score).where(m.Score.episode_id == last))
+        s.execute(update(m.Run).where(m.Run.id == run_id).values(status="pending"))
+    assert await worker.run_once() == run_id
+    with Session(migrated_engine) as s:
+        scored = s.scalar(
+            select(func.count())
+            .select_from(m.Score)
+            .join(m.Episode, m.Episode.id == m.Score.episode_id)
+            .where(m.Episode.run_id == run_id)
+        )
+        assert scored == 3
+        details = s.scalars(
+            select(m.RunEvent.detail).where(
+                m.RunEvent.run_id == run_id, m.RunEvent.kind == "resumed"
+            )
+        ).all()
+        assert {"scored_late": 1} in details

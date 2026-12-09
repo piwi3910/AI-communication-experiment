@@ -215,8 +215,10 @@ def settle(
                         "bytes": size,
                     },
                 )
-            decision = "already present" if not proposal.created else None
-            if proposal.created and proposal.status == "candidate":
+            decision = None
+            # a candidate not yet decided, including one proposed before an
+            # interruption, goes to the target's evaluator
+            if proposal.status == "candidate":
                 with evaluator() as es, es.begin():
                     result = evaluate_candidate(
                         es,
