@@ -265,9 +265,11 @@ async def run_episode(
     experiment_id: str,
     task: Task | None = None,
     adapters: dict[str, ModelAdapter] | None = None,
+    budget_cap: Budget | None = None,
 ) -> EpisodeResult:
     """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
-    ``adapters`` replace the configured models (replay uses this)."""
+    ``adapters`` replace the configured models (replay uses this); ``budget_cap``
+    lowers each agent's budget (a run meter's share of what remains)."""
     if arm not in SUPPORTED_ARMS:
         raise NotImplementedError(f"arm {arm} arrives with the evolving-protocol milestones")
     task = task or default_task(config, seed)
@@ -277,6 +279,12 @@ async def run_episode(
     run_id = str(uuid.uuid4())
     episode_id = str(uuid.uuid4())
     half = Budget(tokens=config.budgets.tokens // 2, seconds=config.budgets.wall_clock_seconds / 2)
+    if budget_cap is not None:
+        half = Budget(
+            tokens=min(half.tokens, budget_cap.tokens),
+            seconds=min(half.seconds, budget_cap.seconds),
+            max_steps=half.max_steps,
+        )
     sent: list[SentMessage] = []
     rejected: list[RejectedSend] = []
     delivered: dict[str, Any] = {"message": None}

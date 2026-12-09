@@ -17,7 +17,7 @@ task:
   split_seed: 1
 arms: [control, A, B, C]
 budgets:
-  tokens: 10000
+  tokens: 200000
   wall_clock_seconds: 60
   storage_bytes: 10000000
   compute_seconds: 60

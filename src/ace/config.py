@@ -83,6 +83,9 @@ class Budgets(_Strict):
     wall_clock_seconds: float = Field(gt=0)
     storage_bytes: int = Field(gt=0)
     compute_seconds: float = Field(gt=0)
+    cost: float | None = Field(default=None, gt=0)
+    """Optional spending limit in the price unit of the models' list prices. Every
+    model must then have prices, or the run is refused."""
 
 
 class ArmBSettings(_Strict):
@@ -163,6 +166,19 @@ class ExperimentConfig(_Strict):
     arm_settings: ArmSettings = ArmSettings()
     promotion: Promotion = Promotion()
     evolution: Evolution = Evolution()
+
+    @model_validator(mode="after")
+    def _cost_needs_prices(self) -> Self:
+        if self.budgets.cost is not None:
+            unpriced = [
+                n
+                for n, m in self.models.items()
+                if m.kind != "mock"
+                and (m.price_per_million_input is None or m.price_per_million_output is None)
+            ]
+            if unpriced:
+                raise ValueError(f"a cost budget needs prices for {', '.join(sorted(unpriced))}")
+        return self
 
     @model_validator(mode="after")
     def _roles_name_models(self) -> Self:

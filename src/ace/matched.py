@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from ace.accounting import ledger
 from ace.agents import FileMemoryStore
+from ace.budget import RunMeter, Spent
 from ace.config import Arm, ExperimentConfig, parse_config
 from ace.episode import SUPPORTED_ARMS, EpisodeResult, run_episode
 from ace.store import ArtifactStore
@@ -133,6 +134,8 @@ class MatchedResult:
     labels: list[str]
     split: str
     outcomes: list[Outcome] = field(default_factory=list)
+    budget: dict[str, Any] = field(default_factory=dict)
+    """The run meter's report: limits, spend, and why the run stopped early, if it did."""
 
     def paired(self) -> dict[tuple[str, int], dict[str, Outcome]]:
         """Outcomes per (task, seed), keyed by arm label. Every key has every arm."""
@@ -220,9 +223,15 @@ async def run_matched(
     base = entries[0].config
     tasks = tasks_for(base, split)[:limit]
     result = MatchedResult([e.label for e in entries], split)
+    meter = RunMeter(base)
+    meter.start()
+    worst: Spent | None = None  # the costliest episode so far, to predict the next task
     for seed in base.seeds:
         for t in tasks:
-            for e in entries:
+            if not meter.can_afford(len(entries), worst):
+                break
+            for i, e in enumerate(entries):
+                before = (meter.spent.tokens, meter.elapsed(), meter.spent.cost)
                 r = await run_episode(
                     e.config,
                     arm=e.arm,
@@ -231,10 +240,24 @@ async def run_matched(
                     memory=memory,
                     experiment_id=f"{experiment_id}-{_scope(e.label)}",
                     task=t.task,
+                    budget_cap=meter.episode_cap(len(entries) - i),
                 )
+                meter.charge(r)
+                one = Spent(
+                    meter.spent.tokens - before[0],
+                    meter.elapsed() - before[1],
+                    None
+                    if meter.spent.cost is None or before[2] is None
+                    else meter.spent.cost - before[2],
+                )
+                if worst is None or one.tokens > worst.tokens or one.seconds > worst.seconds:
+                    worst = one
                 result.outcomes.append(outcome_of(e.label, r))
                 if on_episode is not None:
                     maybe = on_episode(e, t, r)
                     if maybe is not None:
                         await maybe
+        if meter.stop_reason:
+            break
+    result.budget = meter.report()
     return result
