@@ -1,6 +1,7 @@
 import json
 import logging
 from dataclasses import asdict
+from typing import Any
 
 import httpx2
 import pytest
@@ -223,3 +224,62 @@ async def test_the_mock_reports_no_reasoning_rather_than_zero() -> None:
     out = await MockAdapter.scripted([ChatMessage("assistant", "x")]).complete([])
     assert out.usage.reasoning_tokens is None
     assert out.record.latency_seconds > 0
+
+
+def _sse(chunks: list[dict[str, Any]]) -> bytes:
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return body.encode()
+
+
+def _chunk(delta: dict[str, Any] | None, usage: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "id": "c1",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+        "choices": [] if delta is None else [{"index": 0, "delta": delta, "finish_reason": None}],
+        "usage": usage,
+    }
+
+
+async def test_a_streamed_completion_is_assembled_with_provider_usage() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        call = {
+            "index": 0,
+            "id": "call_9",
+            "type": "function",
+            "function": {"name": "send_message", "arguments": '{"te'},
+        }
+        rest = {"index": 0, "function": {"arguments": 'xt": "hi"}'}}
+        chunks = [
+            _chunk({"role": "assistant", "content": "thinking "}),
+            _chunk({"content": "done"}),
+            _chunk({"tool_calls": [call]}),
+            _chunk({"tool_calls": [rest]}),
+            _chunk(None, {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}),
+        ]
+        return httpx2.Response(
+            200, content=_sse(chunks), headers={"content-type": "text/event-stream"}
+        )
+
+    adapter = OpenAICompatAdapter(
+        base_url="http://gateway.test/v1",
+        model="qwen3-6-35b-a3b",
+        api_key="k",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        stream=True,
+    )
+    c = await adapter.complete([ChatMessage("user", "go")], [SEND])
+    body = json.loads(seen[0].content)
+    assert body["stream"] is True and body["stream_options"] == {"include_usage": True}
+    assert c.message.content == "thinking done"
+    assert c.message.tool_calls == (ToolCall("call_9", "send_message", {"text": "hi"}),)
+    assert (c.usage.provenance, c.usage.input_tokens, c.usage.output_tokens) == (
+        "provider_reported",
+        11,
+        7,
+    )
+    assert c.record.served_model == "nvidia/Qwen3.6-35B-A3B-NVFP4"
