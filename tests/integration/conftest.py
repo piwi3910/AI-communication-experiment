@@ -41,3 +41,25 @@ def _alembic(conn: Connection, schema: str) -> Config:
     config.attributes["connection"] = conn
     config.attributes["schema"] = schema
     return config
+
+
+@pytest.fixture
+def migrated_engine(engine: Engine) -> Iterator[Engine]:
+    """An engine whose connections all use a fresh, fully migrated schema."""
+    from alembic import command
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    with engine.connect() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        conn.commit()
+        command.upgrade(_alembic(conn, schema), "head")
+        conn.commit()
+    assert URL is not None
+    scoped = create_engine(URL, connect_args={"options": f"-c search_path={schema}"})
+    try:
+        yield scoped
+    finally:
+        scoped.dispose()
+        with engine.connect() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            conn.commit()
