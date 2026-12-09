@@ -159,7 +159,13 @@ class ArmSummary:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def summarize(rows: list[dict[str, Any]], reference: str | None = None) -> list[ArmSummary]:
+def summarize(
+    rows: list[dict[str, Any]],
+    reference: str | None = None,
+    seeds: Sequence[int] | None = None,
+) -> list[ArmSummary]:
+    """Per-arm summaries. ``seeds`` are the configured seeds a complete paired
+    comparison must cover (default: every seed seen)."""
     labels = list(dict.fromkeys(r["label"] for r in rows))
     by = {lab: [r for r in rows if r["label"] == lab] for lab in labels}
     if reference is None:
@@ -208,7 +214,7 @@ def summarize(rows: list[dict[str, Any]], reference: str | None = None) -> list[
             },
         )
         if reference and lab != reference:
-            summary.vs_reference = paired(by[reference], rs, reference)
+            summary.vs_reference = paired(by[reference], rs, reference, seeds)
         out.append(summary)
     points = {
         a.label: {
@@ -242,24 +248,80 @@ def pareto(points: dict[str, dict[str, float | None]]) -> dict[str, bool]:
     }
 
 
+PAIRED_METRICS: dict[str, Any] = {
+    "accuracy": lambda r: r["accuracy"] if r["scored"] else None,
+    "amortized_bytes": lambda r: r["metrics"].get("bytes.amortized_total"),
+    "tokens": lambda r: _tokens(r["metrics"])[0],
+    "latency_seconds": lambda r: r["metrics"].get("episode_seconds"),
+}
+
+
+def _p_values(diffs: list[float]) -> tuple[float | None, float | None]:
+    """Two-sided paired t-test and Wilcoxon signed-rank p-values (None when the test
+    is undefined: too few pairs, or every difference zero)."""
+    if len(diffs) < 2 or statistics.pstdev(diffs) < 1e-12 * max(1.0, abs(diffs[0])):
+        return None, None  # no spread: the test statistic is undefined
+    t_p = float(stats.ttest_1samp(diffs, 0.0).pvalue)
+    try:
+        w_p = float(stats.wilcoxon(diffs).pvalue)
+    except ValueError:
+        w_p = None
+    return (None if math.isnan(t_p) else t_p), w_p
+
+
 def paired(
-    ref: list[dict[str, Any]], other: list[dict[str, Any]], ref_label: str
+    ref: list[dict[str, Any]],
+    other: list[dict[str, Any]],
+    ref_label: str,
+    seeds: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """Accuracy difference (other - reference) over episodes matched by task and seed."""
+    """Differences (other - reference) over episodes matched by task and seed, for
+    accuracy, amortized bytes, tokens and latency. Each carries a t interval over
+    the pairs, a seed-level interval (the mean difference per seed, then a t
+    interval across seeds, which respects clustering within a seed) and paired test
+    p-values. ``complete`` says whether every configured seed has pairs."""
 
     def key(r: dict[str, Any]) -> tuple[str, int]:
         return (r["task_id"], r["seed"])
 
-    base = {key(r): r for r in ref if r["scored"]}
-    diffs = [
-        r["accuracy"] - base[key(r)]["accuracy"] for r in other if r["scored"] and key(r) in base
-    ]
-    return {
-        "reference": ref_label,
-        "pairs": len(diffs),
-        "mean_accuracy_difference": statistics.fmean(diffs) if diffs else None,
-        "ci": t_interval(diffs),
+    base = {key(r): r for r in ref}
+    configured = sorted(set(seeds)) if seeds else sorted({r["seed"] for r in ref + other})
+    out: dict[str, Any] = {"reference": ref_label, "seeds_configured": configured}
+    covered: set[int] = set()
+    for name, get in PAIRED_METRICS.items():
+        pairs = []
+        for r in other:
+            b = base.get(key(r))
+            if b is None:
+                continue
+            x, y = get(r), get(b)
+            if x is not None and y is not None:
+                pairs.append((r["seed"], float(x) - float(y)))
+        diffs = [d for _, d in pairs]
+        per_seed: dict[int, float] = {}
+        for seed in sorted({s for s, _ in pairs}):
+            per_seed[seed] = statistics.fmean(d for s, d in pairs if s == seed)
+        if name == "accuracy":
+            covered = set(per_seed)
+        t_p, w_p = _p_values(diffs)
+        out[name] = {
+            "pairs": len(diffs),
+            "mean": statistics.fmean(diffs) if diffs else None,
+            "ci": t_interval(diffs),
+            "seed_means": per_seed,
+            "seed_ci": t_interval(list(per_seed.values())),
+            "p_t": t_p,
+            "p_wilcoxon": w_p,
+        }
+    acc = out["accuracy"]
+    out |= {
+        "pairs": acc["pairs"],
+        "mean_accuracy_difference": acc["mean"],
+        "ci": acc["ci"],
+        "seeds_covered": sorted(covered),
+        "complete": set(configured) <= covered,
     }
+    return out
 
 
 def to_jsonl(rows: list[dict[str, Any]]) -> str:
@@ -291,7 +353,11 @@ def _fmt(v: Any, digits: int = 1) -> str:
 
 
 def _ci(ci: tuple[float, float] | None, digits: int = 2) -> str:
-    return "n/a" if ci is None else f"[{ci[0]:.{digits}f}, {ci[1]:.{digits}f}]"
+    if ci is None:
+        return "n/a"
+    if any(math.isnan(x) for x in ci):  # every difference identical: no spread
+        return "n/a (no variance)"
+    return f"[{ci[0]:.{digits}f}, {ci[1]:.{digits}f}]"
 
 
 def report_markdown(
@@ -347,19 +413,46 @@ def report_markdown(
     comps = [a for a in summaries if a.vs_reference]
     if comps:
         ref = comps[0].vs_reference["reference"]  # type: ignore[index]
+        configured = comps[0].vs_reference["seeds_configured"]  # type: ignore[index]
         lines += [
             "",
-            f"## Paired accuracy differences against {ref}",
+            f"## Paired differences against {ref}",
             "",
-            "| Arm | Pairs | Mean difference | 95% CI |",
-            "| --- | --- | --- | --- |",
+            f"Each arm minus {ref} on the same task and seed. The first interval is a t "
+            "interval over the pairs; the seed-level interval is a t interval across the "
+            "per-seed mean differences (it respects correlation within a seed and needs at "
+            f"least two seeds). Configured seeds: {configured}. p-values are two-sided "
+            "(paired t / Wilcoxon signed-rank), not corrected for multiple comparisons.",
+            "",
+            "| Arm | Metric | Pairs | Mean difference | 95% CI (pairs) | 95% CI (seeds) | "
+            "p (t / Wilcoxon) | Seeds |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for a in comps:
             v = a.vs_reference or {}
-            lines.append(
-                f"| {a.label} | {v['pairs']} | {_fmt(v['mean_accuracy_difference'], 3)} | "
-                f"{_ci(v['ci'], 3)} |"
-            )
+            seeds_note = "all" if v["complete"] else f"only {v['seeds_covered']} (incomplete)"
+            for metric, digits in (
+                ("accuracy", 3),
+                ("amortized_bytes", 1),
+                ("tokens", 0),
+                ("latency_seconds", 2),
+            ):
+                d = v[metric]
+                p = "n/a" if d["p_t"] is None else f"{d['p_t']:.3g}"
+                p += " / " + ("n/a" if d["p_wilcoxon"] is None else f"{d['p_wilcoxon']:.3g}")
+                lines.append(
+                    f"| {a.label} | {metric.replace('_', ' ')} | {d['pairs']} | "
+                    f"{_fmt(d['mean'], digits)} | {_ci(d['ci'], digits)} | "
+                    f"{_ci(d['seed_ci'], digits)} | {p} | {seeds_note} |"
+                )
+        incomplete = [a.label for a in comps if not (a.vs_reference or {}).get("complete")]
+        if incomplete:
+            lines += [
+                "",
+                f"> **Incomplete comparisons:** {', '.join(incomplete)} lack pairs for some "
+                "configured seeds (a run failed, was cancelled, or hit its budget). Their "
+                "differences cover fewer seeds than configured.",
+            ]
     lines += [
         "",
         "## Notes",

@@ -386,7 +386,8 @@ def _analyse(args: argparse.Namespace) -> int:
             return 2
         rows = analysis.episode_rows(s, experiment.id)
     if args.command == "report":
-        print(analysis.report_markdown(experiment, rows, analysis.summarize(rows)))
+        summaries = analysis.summarize(rows, seeds=experiment.config.get("seeds"))
+        print(analysis.report_markdown(experiment, rows, summaries))
     else:
         sys.stdout.write(analysis.to_csv(rows) if args.format == "csv" else analysis.to_jsonl(rows))
     return 0

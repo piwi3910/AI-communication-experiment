@@ -182,9 +182,10 @@ def get_experiment(experiment_id: uuid.UUID) -> dict[str, Any]:
 @router.get("/experiments/{experiment_id}/comparison", dependencies=[Admin])
 def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[str, Any]:
     with session() as s:
-        _get(s, m.Experiment, experiment_id)
+        e = _get(s, m.Experiment, experiment_id)
+        seeds = e.config.get("seeds")
         rows = analysis.episode_rows(s, experiment_id)
-    return {"arms": analysis.summaries_json(analysis.summarize(rows, reference))}
+    return {"arms": analysis.summaries_json(analysis.summarize(rows, reference, seeds))}
 
 
 @router.get(
@@ -194,7 +195,7 @@ def report(experiment_id: uuid.UUID) -> str:
     with session() as s:
         e = _get(s, m.Experiment, experiment_id)
         rows = analysis.episode_rows(s, experiment_id)
-    return analysis.report_markdown(e, rows, analysis.summarize(rows))
+    return analysis.report_markdown(e, rows, analysis.summarize(rows, seeds=e.config.get("seeds")))
 
 
 @router.get(
