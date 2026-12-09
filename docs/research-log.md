@@ -29,3 +29,17 @@ A note for later analysis: reasoning tokens were 85% of the sender's output toke
 **What we saw.** Wire bytes, frame header included: JSON 72 / 148, JSON+zstd 69 / 130, MessagePack 56 / 112, MessagePack+zstd 65 / 121, CBOR 56 / 112, CBOR+zstd 62 / 115. On payloads this small, zstd makes the binary codecs larger: its frame overhead outweighs what it saves. MessagePack or CBOR without compression is the strongest fixed baseline at this size.
 
 **What changed.** The arm C default (MessagePack + zstd, chosen before measuring) stays for now, but the matched-arm runner (ACE-40) should report C with and without compression, so the evolving protocols are compared against the strongest fixed baseline, not a handicapped one.
+
+## 2026-12-09: codec fuel is reproducible only with a fixed hash seed
+
+The sandbox measures codec CPU in wasm fuel. Identical calls first used fuel that varied by about 0.05% from run to run. The cause: the guest interpreter started with `-I`, which implies `-E`, so it ignored `PYTHONHASHSEED`, and string hash randomization changed dict and set work. Dropping `-I` (keeping `-S -s -B -P`) makes fuel identical across runs. Fuel exhaustion (`E_FUEL`) is now deterministic. Only the wall-clock backstop for codecs blocked in host calls is not (see limitations).
+
+## 2026-12-09: scripted evolution demonstrates promotion and rejection (M4, synthetic)
+
+Scripted agents, not models, drove three generations of the record-1 family through the agent tools. The result is synthetic: it shows the machinery works, not that agents invent protocols.
+
+- **Generation 0.** A schema-aware shipment codec was proposed jointly and accepted by the peer. It was promoted at equal validation accuracy (1.0 against 1.0), with about 13 bytes per record against about 123 for the reference tagged-binary codec, before framing. The peer's negotiation bytes count against it, amortized.
+- **Generation 1.** A child codec that drops `insured` was rejected on the accuracy floor. It stays in the lineage as rejected.
+- **Generation 2.** A codec using `open` was quarantined at proposal. A codec reading a would-be answers file through `io.open` failed in the sandbox, scored 0 and was rejected.
+
+The loop then stopped on its plateau limit, and every generation replays exactly from its stored measurements.

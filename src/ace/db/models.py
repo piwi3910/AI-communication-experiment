@@ -261,6 +261,32 @@ class ApprovedFeedback(Base):
     created_at: Mapped[datetime] = _created()
 
 
+STOP_REASONS = ("max_generations", "budget", "plateau", "cancelled")
+
+
+class Generation(Base):
+    """The archive of one evolution generation (ace.evolution). Agents cannot read it."""
+
+    __tablename__ = "generations"
+    __table_args__ = (
+        UniqueConstraint("run_id", "population_id", "number"),
+        CheckConstraint(
+            "stop_reason IS NULL OR " + _in("stop_reason", STOP_REASONS), name="stop_reason_known"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"))
+    number: Mapped[int] = mapped_column(Integer)
+    seed: Mapped[int] = mapped_column(BigInteger)
+    active_before_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
+    active_after_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
+    record: Mapped[dict[str, Any]]
+    stop_reason: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created()
+
+
 class Episode(Base):
     __tablename__ = "episodes"
 
