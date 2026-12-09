@@ -79,3 +79,40 @@ async def test_the_evaluator_scores_the_recorded_episode(
         assert score.success is result.success is True
         row = conn.execute(text("select success, accuracy, scorer from scores")).one()
         assert tuple(row) == (True, 1.0, "ace-evaluator-1")
+
+
+@pytest.mark.parametrize("arm", [Arm.CONTROL, Arm.B, Arm.C])
+async def test_every_baseline_arm_persists(
+    scratch_schema: tuple[Connection, str], tmp_path: Path, arm: Arm
+) -> None:
+    from ace.config import parse_config
+
+    conn, schema = scratch_schema
+    command.upgrade(_alembic(conn, schema), "head")
+    conn.execute(text(f'SET search_path TO "{schema}"'))
+    data = load_config(MOCK).resolved()
+    data["task"]["family"] = "record"
+    config = parse_config(data)
+    store = FileStore(tmp_path / "a")
+    result = await run_episode(
+        config,
+        arm=arm,
+        seed=3,
+        store=store,
+        memory=FileMemoryStore(tmp_path / "m"),
+        experiment_id="exp",
+    )
+    with Session(bind=conn) as session:
+        persist(session, config, result, store)
+        session.flush()
+        rows = conn.execute(
+            text("select raw_bytes, wire_bytes, framing_bytes, codec from messages")
+        ).all()
+        assert len(rows) == len(result.messages)
+        for raw, wire, framing, codec in rows:
+            assert wire >= framing >= 3 and raw > 0
+            assert codec == ("text" if arm is not Arm.C else "msgpack+zstd")
+        rejected = conn.execute(
+            text("select value from metrics where name = 'rejected_sends'")
+        ).scalar_one()
+        assert rejected == len(result.rejected)

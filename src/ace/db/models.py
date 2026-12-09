@@ -216,7 +216,10 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         UniqueConstraint("episode_id", "seq"),
-        CheckConstraint("wire_bytes >= raw_bytes", name="wire_includes_payload"),
+        CheckConstraint(
+            "framing_bytes >= 0 AND wire_bytes >= framing_bytes", name="wire_includes_framing"
+        ),
+        CheckConstraint("outcome IN ('delivered', 'truncated')", name="outcome_known"),
     )
 
     id: Mapped[uuid.UUID] = _id()
@@ -229,7 +232,12 @@ class Message(Base):
     )
     payload_artifact_hash: Mapped[str] = _artifact()
     raw_bytes: Mapped[int] = mapped_column(Integer)
+    """The payload before framing and codec. A compressing codec may send fewer."""
     wire_bytes: Mapped[int] = mapped_column(Integer)
+    """Everything transmitted, framing and version header included."""
+    framing_bytes: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    codec: Mapped[str] = mapped_column(String(64), server_default="text")
+    outcome: Mapped[str] = mapped_column(String(16), server_default="delivered")
     created_at: Mapped[datetime] = _created()
 
 

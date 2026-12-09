@@ -15,5 +15,7 @@ What this platform cannot yet show, and where an agent could still pass informat
 - **Codec limits are wall-clock, not deterministic** (ACE-ADR-3). A codec near its time limit may succeed on one run and time out on another. Codec timeouts are recorded and reported.
 - **The milestone-1 task is minimal.** The referential task in `ace.episode` has four candidates and three attributes. The task generators of milestone 2 replace it; nothing measured on it is a result.
 - **Evaluator isolation is structural, not yet enforced by credentials.** Hidden answers live in their own table (`task_answers`) and never enter an agent's context, but agents and the evaluator do not yet run under different database roles. ACE-35 adds that.
+- **Arm B token budgets are estimates.** A token budget counts about four characters per token, not the model's tokenizer. Byte budgets are exact.
+- **The milestone-2 control arm with the mock model guesses uniformly.** That checks the chance rate. A real model's control accuracy also measures shared priors, which is the point of the arm.
 - **Mock results are synthetic.** Anything produced with the mock model shows that the pipeline works, never how a model communicates. Reports built from mock runs must be labelled synthetic.
 - **Local integration testing through `kubectl port-forward` is fragile.** The tunnel drops when a connection is reset. Integration tests therefore run in CI against a PostgreSQL service; locally they run one connection pool per session.

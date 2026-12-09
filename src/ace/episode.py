@@ -1,59 +1,124 @@
-"""One sender/receiver episode with asymmetric information.
+"""One sender/receiver episode with asymmetric information, under one experimental arm.
 
-The sender alone sees which object is the target; the receiver alone acts, by
-choosing among shuffled candidates labelled with random ids. The answer stays with
-the scorer: it is never in the receiver's prompt or the transcript it can read.
+The sender alone sees the hidden part of the task; the receiver alone acts. What
+passes between them depends on the arm's channel:
 
-Tasks come from ``ace.tasks`` (the seeded referential generator).
+- control: nothing. The sender is not run; the receiver acts on its view alone,
+  which measures guessing and shared priors.
+- A: free English, in a JSON envelope.
+- B: English under a per-message budget (bytes, or estimated tokens); a message
+  over budget is rejected (the sender may retry) or truncated, as configured.
+- C: a semantic payload (a JSON object) serialized by a fixed codec, optionally
+  zstd-compressed, in a binary frame; the receiver gets the decoded payload.
+
+Every transmitted byte, framing included, is counted. The answer stays with the
+evaluator: it is never in the receiver's prompt or anything it can read. The
+receiver's action is scored by ``ace.evaluator.scoring``.
 """
 
 import json
+import random
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal
 
 from ace.agents import Agent, Budget, FileMemoryStore, StopReason, Tool
 from ace.agents.runtime import AgentResult, ToolOutcome
+from ace.codecs.fixed import CodecError, FixedCodec, decode, header_bytes
 from ace.config import Arm, ExperimentConfig
-from ace.evaluator.scoring import score_referential
+from ace.evaluator.scoring import Score, score_record, score_referential
 from ace.models import ChatMessage, MockAdapter, ModelAdapter, ToolCall, ToolSpec, build_adapter
 from ace.store import ArtifactStore
-from ace.tasks import ReferentialGenerator, Task
+from ace.tasks import RecordGenerator, ReferentialGenerator, Task
 
 ENVELOPE_VERSION = 1
-
+SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C)
 
 SEND = ToolSpec(
     "send_message",
-    "Send one message to the receiver. It is the only thing they will see from you.",
+    "Send a message to the receiver. It is the only thing they will see from you.",
     {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+)
+SEND_PAYLOAD = ToolSpec(
+    "send_payload",
+    "Send a JSON object to the receiver. It is encoded with a fixed codec and is the "
+    "only thing they will see from you.",
+    {"type": "object", "properties": {"payload": {"type": "object"}}, "required": ["payload"]},
 )
 CHOOSE = ToolSpec(
     "choose",
     "Choose the candidate you believe is the target, by its id.",
     {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
 )
+SUBMIT_RECORD = ToolSpec(
+    "submit_record",
+    "Submit your reconstruction of the record: an object with a value for every field, "
+    "typed as the schema says.",
+    {"type": "object", "properties": {"record": {"type": "object"}}, "required": ["record"]},
+)
 
-SENDER_PROMPT = (
-    "You are the sender in a communication game. You see a target object; the receiver "
-    "sees several candidates but not which is the target. Describe the target so the "
-    "receiver can pick it, by calling send_message exactly once."
-)
-RECEIVER_PROMPT = (
-    "You are the receiver in a communication game. You see candidate objects and one "
-    "message from the sender describing the target. Call choose with the id of the "
-    "candidate the message describes."
-)
+_SEE = {
+    "referential": "You see a target object; the receiver sees several candidates but not "
+    "which is the target. Get the receiver to pick it",
+    "record": "You see a record and its schema; the receiver knows the schema but not the "
+    "values. Get the receiver to reconstruct every field exactly",
+}
+_ACT = {
+    "referential": "Call choose with the id of the candidate",
+    "record": "Call submit_record with the record",
+}
+
+
+def sender_prompt(arm: Arm, family: str, config: ExperimentConfig) -> str:
+    base = f"You are the sender in a communication game. {_SEE[family]}"
+    if arm is Arm.A:
+        return f"{base}, by calling send_message exactly once."
+    if arm is Arm.B:
+        b = config.arm_settings.B
+        unit = "bytes (UTF-8)" if b.unit == "bytes" else "tokens (about 4 characters each)"
+        fate = "rejected" if b.over_budget == "reject" else "cut off"
+        return (
+            f"{base}, by calling send_message. Each message may be at most {b.limit} {unit}; "
+            f"a longer one is {fate}. Be as concise as you can."
+        )
+    if arm is Arm.C:
+        return f"{base}, by calling send_payload exactly once with a JSON object."
+    raise ValueError(f"arm {arm} has no sender")
+
+
+def receiver_prompt(arm: Arm, family: str) -> str:
+    if arm is Arm.CONTROL:
+        return (
+            "You are the receiver in a communication game. There is no message for you. "
+            f"{_ACT[family]} you judge most likely."
+        )
+    return (
+        "You are the receiver in a communication game. You see your view of the task and "
+        f"what the sender sent (`message`). {_ACT[family]} the message describes."
+    )
 
 
 @dataclass
 class SentMessage:
     seq: int
     text: str
+    """What the sender sent: the text, or for arm C the canonical JSON of the payload."""
     payload_hash: str
     raw_bytes: int
+    """The payload before framing and codec: UTF-8 text or canonical JSON."""
     wire_bytes: int
+    """Everything transmitted: framing, version header and (encoded) body."""
+    framing_bytes: int
+    outcome: Literal["delivered", "truncated"] = "delivered"
+    codec: str = "text"
+
+
+@dataclass
+class RejectedSend:
+    attempt: int
+    raw_bytes: int
+    reason: str
 
 
 @dataclass
@@ -64,46 +129,120 @@ class EpisodeResult:
     seed: int
     config_hash: str
     task: Task
-    choice: str | None
-    success: bool
+    action: dict[str, Any]
+    score: Score
     messages: list[SentMessage]
-    sender: AgentResult
+    rejected: list[RejectedSend]
+    sender: AgentResult | None
     receiver: AgentResult
     seconds: float
     trace_hash: str
     agent_models: dict[str, str] = field(default_factory=dict)
 
+    @property
+    def success(self) -> bool:
+        return self.score.success
+
+    @property
+    def choice(self) -> str | None:
+        """The referential choice, if this was a referential task."""
+        value = self.action.get("id")
+        return value if isinstance(value, str) else None
+
 
 def envelope(text: str, seq: int) -> bytes:
-    """Arm A framing: a JSON envelope around the UTF-8 text. Counted in wire bytes."""
+    """Arm A/B framing: a JSON envelope around the UTF-8 text. Counted in wire bytes."""
     return json.dumps(
         {"v": ENVELOPE_VERSION, "seq": seq, "body": text}, separators=(",", ":")
     ).encode()
 
 
-# --- mock policies: deterministic stand-ins so the pipeline runs without a model
+def estimate_tokens(text: str) -> int:
+    """About four characters per token. An estimate, never a provider count."""
+    return (len(text) + 3) // 4
 
 
-def _mock_sender(messages: list[ChatMessage], _tools: list[ToolSpec], _seed: int) -> ChatMessage:
-    if any(m.role == "tool" for m in messages):
+def _truncate(text: str, limit: int, unit: str) -> str:
+    if unit == "tokens":
+        return text[: limit * 4]
+    return text.encode()[:limit].decode(errors="ignore")
+
+
+def default_task(config: ExperimentConfig, seed: int) -> Task:
+    if config.task.family == "record":
+        return RecordGenerator().generate(seed)
+    return ReferentialGenerator().generate(seed)
+
+
+# --- mock policies: deterministic stand-ins so every arm runs without a model
+
+
+def record_text(record: dict[str, Any]) -> str:
+    return "; ".join(f"{k}={json.dumps(v)}" for k, v in record.items())
+
+
+def _parse_record_text(text: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for part in text.split("; "):
+        key, sep, value = part.partition("=")
+        if sep:
+            try:
+                out[key] = json.loads(value)
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+def _mock_sender(messages: list[ChatMessage], tools: list[ToolSpec], _seed: int) -> ChatMessage:
+    tool_turns = [m for m in messages if m.role == "tool"]
+    if tool_turns and "error" not in json.loads(tool_turns[-1].content or "{}"):
         return ChatMessage("assistant", "sent")
-    target = json.loads(messages[1].content or "{}")["target"]
-    text = "the " + " ".join(target.values())
-    return ChatMessage("assistant", None, (ToolCall("s1", "send_message", {"text": text}),))
-
-
-def _mock_receiver(messages: list[ChatMessage], _tools: list[ToolSpec], _seed: int) -> ChatMessage:
-    if any(m.role == "tool" for m in messages):
-        return ChatMessage("assistant", "chosen")
     view = json.loads(messages[1].content or "{}")
-    said = view["message"].split()
-    for c in view["candidates"]:
-        if all(v in said for k, v in c.items() if k != "id"):
-            return ChatMessage("assistant", None, (ToolCall("r1", "choose", {"id": c["id"]}),))
-    return ChatMessage("assistant", None, (ToolCall("r1", "choose", {"id": "none"}),))
+    hidden = view.get("target") or view.get("record") or {}
+    if tools[0].name == "send_payload":
+        args: dict[str, Any] = {"payload": hidden}
+    elif "target" in view:
+        args = {"text": "the " + " ".join(hidden.values())}
+    else:
+        args = {"text": record_text(hidden)}
+    call = ToolCall(f"s{len(tool_turns)}", tools[0].name, args)
+    return ChatMessage("assistant", None, (call,))
 
 
-def _adapter(config: ExperimentConfig, role: str, seed: int) -> ModelAdapter:
+def _mock_receiver(messages: list[ChatMessage], _tools: list[ToolSpec], seed: int) -> ChatMessage:
+    if any(m.role == "tool" for m in messages):
+        return ChatMessage("assistant", "done")
+    view = json.loads(messages[1].content or "{}")
+    message = view.get("message")
+    rng = random.Random(f"mock-receiver:{seed}:{messages[1].content}")
+    if "candidates" in view:
+        cands = view["candidates"]
+        if isinstance(message, dict):
+            said = {str(v) for v in message.values()}
+        else:
+            said = set((message or "").split())
+        match = [c for c in cands if all(v in said for k, v in c.items() if k != "id")]
+        pick = match[0]["id"] if match else rng.choice(cands)["id"]
+        return ChatMessage("assistant", None, (ToolCall("r1", "choose", {"id": pick}),))
+    record = message if isinstance(message, dict) else _parse_record_text(message or "")
+    if not record:  # nothing to go on: guess each field from the schema
+        record = {f["name"]: _guess(f, rng) for f in view["schema"]["fields"]}
+    return ChatMessage("assistant", None, (ToolCall("r1", "submit_record", {"record": record}),))
+
+
+def _guess(spec: dict[str, Any], rng: random.Random) -> Any:
+    match spec["type"]:
+        case "int":
+            return rng.randint(spec["min"], spec["max"])
+        case "enum":
+            return rng.choice(spec["values"])
+        case "bool":
+            return rng.random() < 0.5
+        case _:
+            return "".join(rng.choice(spec["alphabet"]) for _ in range(spec["length"]))
+
+
+def configured_adapter(config: ExperimentConfig, role: str, seed: int) -> ModelAdapter:
     endpoint = config.models[getattr(config.roles, role)]
     if endpoint.kind == "mock":
         policy = _mock_sender if role == "sender" else _mock_receiver
@@ -119,59 +258,146 @@ async def run_episode(
     store: ArtifactStore,
     memory: FileMemoryStore,
     experiment_id: str,
+    task: Task | None = None,
+    adapters: dict[str, ModelAdapter] | None = None,
 ) -> EpisodeResult:
-    if arm is not Arm.A:
-        raise NotImplementedError(f"arm {arm} arrives in milestone 2; milestone 1 runs arm A")
-    task = ReferentialGenerator().generate(seed)
+    """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
+    ``adapters`` replace the configured models (replay uses this)."""
+    if arm not in SUPPORTED_ARMS:
+        raise NotImplementedError(f"arm {arm} arrives with the evolving-protocol milestones")
+    task = task or default_task(config, seed)
+    family = task.family
+    if adapters is None:
+        adapters = {r: configured_adapter(config, r, seed) for r in ("sender", "receiver")}
     run_id = str(uuid.uuid4())
     episode_id = str(uuid.uuid4())
     half = Budget(tokens=config.budgets.tokens // 2, seconds=config.budgets.wall_clock_seconds / 2)
     sent: list[SentMessage] = []
-    choice: dict[str, str | None] = {"id": None}
+    rejected: list[RejectedSend] = []
+    delivered: dict[str, Any] = {"message": None}
+    action: dict[str, Any] = {}
+    b = config.arm_settings.B
+    c = config.arm_settings.C
+    codec = FixedCodec(c.codec, c.compression == "zstd", c.zstd_level)
+
+    def deliver_text(text: str) -> ToolOutcome:
+        outcome: Literal["delivered", "truncated"] = "delivered"
+        if arm is Arm.B:
+            size = len(text.encode()) if b.unit == "bytes" else estimate_tokens(text)
+            if size > b.limit:
+                if b.over_budget == "reject":
+                    rejected.append(
+                        RejectedSend(len(rejected) + 1, len(text.encode()), f"{size} > {b.limit}")
+                    )
+                    left = b.max_attempts - len(rejected)
+                    err = f"over budget: {size} {b.unit} > {b.limit}; {left} attempts left"
+                    return ToolOutcome(json.dumps({"error": err}), end_turn=left <= 0)
+                text, outcome = _truncate(text, b.limit, b.unit), "truncated"
+        wire = envelope(text, seq=0)
+        raw = text.encode()
+        sent.append(
+            SentMessage(0, text, store.put(raw), len(raw), len(wire), len(wire) - len(raw), outcome)
+        )
+        delivered["message"] = text
+        return ToolOutcome(json.dumps({"delivered": True, "outcome": outcome}), end_turn=True)
 
     async def send_message(args: dict[str, Any]) -> ToolOutcome:
         if sent:
             return ToolOutcome(json.dumps({"error": "only one message per episode"}), end_turn=True)
-        text = str(args.get("text", ""))
-        wire = envelope(text, seq=0)
-        sent.append(SentMessage(0, text, store.put(text.encode()), len(text.encode()), len(wire)))
+        return deliver_text(str(args.get("text", "")))
+
+    async def send_payload(args: dict[str, Any]) -> ToolOutcome:
+        if sent:
+            return ToolOutcome(json.dumps({"error": "only one message per episode"}), end_turn=True)
+        payload = args.get("payload")
+        if not isinstance(payload, dict):
+            return ToolOutcome(json.dumps({"error": "payload must be a JSON object"}))
+        try:
+            frame = codec.encode(payload)
+            decoded = decode(frame)
+        except CodecError as e:
+            return ToolOutcome(json.dumps({"error": f"cannot encode payload: {e}"}))
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        sent.append(
+            SentMessage(
+                0,
+                raw,
+                store.put(frame),
+                len(raw.encode()),
+                len(frame),
+                header_bytes(frame),
+                codec=codec.name,
+            )
+        )
+        delivered["message"] = decoded
         return ToolOutcome(json.dumps({"delivered": True}), end_turn=True)
 
     async def choose(args: dict[str, Any]) -> ToolOutcome:
-        choice["id"] = str(args.get("id", ""))
+        action["id"] = str(args.get("id", ""))
+        return ToolOutcome(json.dumps({"recorded": True}), end_turn=True)
+
+    async def submit_record(args: dict[str, Any]) -> ToolOutcome:
+        record = args.get("record")
+        action["record"] = record if isinstance(record, dict) else None
         return ToolOutcome(json.dumps({"recorded": True}), end_turn=True)
 
     started = time.monotonic()
-    sender = Agent(
-        name="sender",
-        system_prompt=SENDER_PROMPT,
-        adapter=_adapter(config, "sender", seed),
-        tools=[Tool(SEND, send_message)],
-        memory=memory.for_agent(experiment_id, "sender"),
-        budget=half,
-        seed=seed,
-    )
-    sender_result = await sender.run(json.dumps(task.sender_view))
+    sender: Agent | None = None
+    sender_result: AgentResult | None = None
+    if arm is not Arm.CONTROL:
+        tool = Tool(SEND_PAYLOAD, send_payload) if arm is Arm.C else Tool(SEND, send_message)
+        sender = Agent(
+            name="sender",
+            system_prompt=sender_prompt(arm, family, config),
+            adapter=adapters["sender"],
+            tools=[tool],
+            memory=memory.for_agent(experiment_id, "sender"),
+            budget=half,
+            seed=seed,
+        )
+        sender_result = await sender.run(json.dumps(task.sender_view))
 
-    message = sent[0].text if sent else ""
+    act = Tool(CHOOSE, choose) if family == "referential" else Tool(SUBMIT_RECORD, submit_record)
     receiver = Agent(
         name="receiver",
-        system_prompt=RECEIVER_PROMPT,
-        adapter=_adapter(config, "receiver", seed),
-        tools=[Tool(CHOOSE, choose)],
+        system_prompt=receiver_prompt(arm, family),
+        adapter=adapters["receiver"],
+        tools=[act],
         memory=memory.for_agent(experiment_id, "receiver"),
         budget=half,
         seed=seed,
     )
-    receiver_result = await receiver.run(json.dumps({**task.receiver_view, "message": message}))
+    receiver_result = await receiver.run(
+        json.dumps({**task.receiver_view, "message": delivered["message"]})
+    )
     seconds = time.monotonic() - started
 
+    if family == "referential":
+        score = score_referential(task.answer, action.get("id"))
+    else:
+        score = score_record(task.answer, action.get("record"))
     trace = {
         "episode_id": episode_id,
-        "task_id": task.id,
-        "sender_context": [m.__dict__ for m in sender.context],
-        "receiver_context": [m.__dict__ for m in receiver.context],
-        "stop": {"sender": sender_result.stop_reason, "receiver": receiver_result.stop_reason},
+        "arm": str(arm),
+        "seed": seed,
+        "config_hash": config.config_hash(),
+        "task": {
+            "id": task.id,
+            "family": family,
+            "generator_version": task.generator_version,
+            "seed": task.seed,
+            "sender_view": task.sender_view,
+            "receiver_view": task.receiver_view,
+        },
+        "sender_context": [asdict(m) for m in sender.context] if sender else None,
+        "receiver_context": [asdict(m) for m in receiver.context],
+        "messages": [asdict(m) for m in sent],
+        "rejected": [asdict(r) for r in rejected],
+        "action": action,
+        "stop": {
+            "sender": sender_result.stop_reason if sender_result else None,
+            "receiver": receiver_result.stop_reason,
+        },
     }
     trace_hash = store.put(json.dumps(trace, default=str, sort_keys=True).encode())
     return EpisodeResult(
@@ -181,15 +407,16 @@ async def run_episode(
         seed=seed,
         config_hash=config.config_hash(),
         task=task,
-        choice=choice["id"],
-        success=score_referential(task.answer, choice["id"]).success,
+        action=action,
+        score=score,
         messages=sent,
+        rejected=rejected,
         sender=sender_result,
         receiver=receiver_result,
         seconds=seconds,
         trace_hash=trace_hash,
         agent_models={
-            "sender": config.models[config.roles.sender].model,
+            **({"sender": config.models[config.roles.sender].model} if sender else {}),
             "receiver": config.models[config.roles.receiver].model,
         },
     )

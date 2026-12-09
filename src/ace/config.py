@@ -82,6 +82,30 @@ class Budgets(_Strict):
     compute_seconds: float = Field(gt=0)
 
 
+class ArmBSettings(_Strict):
+    """Arm B: English under a communication budget, per message."""
+
+    limit: int = Field(default=48, gt=0)
+    unit: Literal["bytes", "tokens"] = "bytes"
+    """``tokens`` are estimated (about four characters per token), never provider counts."""
+    over_budget: Literal["reject", "truncate"] = "reject"
+    max_attempts: int = Field(default=3, ge=1, le=10)
+    """How many sends a rejected sender may try before the receiver gets no message."""
+
+
+class ArmCSettings(_Strict):
+    """Arm C: a fixed serialization of a semantic payload, optionally compressed."""
+
+    codec: Literal["json", "msgpack", "cbor"] = "msgpack"
+    compression: Literal["none", "zstd"] = "zstd"
+    zstd_level: int = Field(default=19, ge=1, le=22)
+
+
+class ArmSettings(_Strict):
+    B: ArmBSettings = ArmBSettings()
+    C: ArmCSettings = ArmCSettings()
+
+
 class Promotion(_Strict):
     accuracy_tolerance: float = Field(default=0.01, ge=0.0, le=1.0)
     confidence: float = Field(default=0.95, gt=0.0, lt=1.0)
@@ -97,6 +121,7 @@ class ExperimentConfig(_Strict):
     task: TaskSpec
     arms: list[Arm] = Field(min_length=1)
     budgets: Budgets
+    arm_settings: ArmSettings = ArmSettings()
     promotion: Promotion = Promotion()
 
     @model_validator(mode="after")

@@ -9,7 +9,7 @@ def _state(current: str | None) -> web.MigrationState:
 
 
 def test_head_revision_is_the_newest_migration() -> None:
-    assert web.head_revision() == "c4e8a1f6d3b2"
+    assert web.head_revision() == "d5f1b3a7e9c2"
 
 
 def test_healthy_when_schema_is_at_head(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -49,14 +49,15 @@ async def test_answer_never_reaches_the_receiver(tmp_path: Path) -> None:
     trace = json.loads(FileStore(tmp_path / "artifacts").get(result.trace_hash))
     user_turn = json.loads(trace["receiver_context"][1]["content"])
     assert set(user_turn) == {"candidates", "message"}
-    receiver_text = json.dumps(trace["receiver_context"])
+    # what the receiver was given (its own replies, which may name the answer, excluded)
+    receiver_text = json.dumps([m for m in trace["receiver_context"] if m["role"] != "assistant"])
     assert json.dumps(result.task.sender_view) not in receiver_text
     assert json.dumps(result.task.answer) not in receiver_text
 
 
 async def test_mock_episode_is_deterministic(tmp_path: Path) -> None:
     a, b = await _run(tmp_path / "a"), await _run(tmp_path / "b")
-    keep = ("success", "choice", "messages", "tokens", "config_hash", "task_id")
+    keep = ("success", "action", "messages", "tokens", "config_hash", "task_id")
     sa, sb = summary(a), summary(b)
     assert {k: sa[k] for k in keep} == {k: sb[k] for k in keep}
 
