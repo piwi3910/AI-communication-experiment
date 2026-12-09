@@ -338,6 +338,34 @@ def protocol(request: Request, version_id: uuid.UUID, session: Session_ = None) 
     return _page(request, "protocol.html", p=api.protocol(version_id), population_id=population_id)
 
 
+@router.get("/approvals")
+def approvals(request: Request, session: Session_ = None, error: str | None = None) -> Response:
+    if not _signed_in(session):
+        return _login()
+    return _page(request, "approvals.html", pending=api.approvals(), error=error)
+
+
+@router.post("/approvals/{evaluation_id}")
+def decide(
+    request: Request,
+    evaluation_id: uuid.UUID,
+    decision: Annotated[str, Form()],
+    note: Annotated[str, Form()] = "",
+    session: Session_ = None,
+) -> Response:
+    if not _signed_in(session):
+        return _login()
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    try:
+        api.decide(evaluation_id, api.DecisionIn(decision=decision, note=note))  # type: ignore[arg-type]
+    except (HTTPException, ValidationError) as e:
+        detail = e.detail if isinstance(e, HTTPException) else "unknown decision"
+        return _page(request, "approvals.html", pending=api.approvals(), error=detail)
+    return RedirectResponse("/ui/approvals", status_code=303)
+
+
 @router.get("/episodes/{episode_id}")
 def episode(request: Request, episode_id: uuid.UUID, session: Session_ = None) -> Response:
     if not _signed_in(session):

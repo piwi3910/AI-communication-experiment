@@ -22,26 +22,28 @@ kubectl --context kw -n ace get secret ace-env -o jsonpath='{.data.ACE_ADMIN_TOK
 
 ## Operations
 
-| Method and path                                   | What                                                                                                                                                        |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/experiments`, `POST /api/experiments`   | List experiments, or register one from a config (validated)                                                                                                 |
-| `GET /api/experiments/{id}`                       | Config, runs (label, arm, seed, status), populations                                                                                                        |
-| `GET /api/experiments/{id}/comparison`            | Per-arm summary with confidence intervals, paired differences, Pareto                                                                                       |
-| `GET /api/experiments/{id}/export.csv` / `.jsonl` | One row per episode: score, every metric, reproducibility metadata                                                                                          |
-| `GET /api/experiments/{id}/report.md`             | Markdown research report (labelled synthetic for mock models)                                                                                               |
-| `POST /api/experiments/launch`                    | Register an experiment and queue one run per arm label and seed (body: `config`, optional `labels`, `limit`, `split`)                                       |
-| `POST /api/experiments/{id}/variants`             | Queue probe (`probes: ["corrupt:0.05", "version_mismatch"]`) and final-test (`final_test: true`) variants of the finished runs; the final test freezes them |
-| `GET /api/experiments/{id}/progress`              | Per run: status, episodes done of planned, latest generation                                                                                                |
-| `GET /api/experiments/{id}/events`                | Server-sent `progress` events whenever a run changes; `done` when all finish                                                                                |
-| `POST /api/runs/{id}/pause` / `resume` / `cancel` | Takes effect between episodes or generations; recorded as run events                                                                                        |
-| `GET /api/runs/{id}/events`                       | The run's append-only event log (submitted, pause, resume, cancel, episode, generation, finished)                                                           |
-| `GET /api/runs/{id}`                              | Status, episodes and evolution generations                                                                                                                  |
-| `GET /api/episodes/{id}/trace`                    | Messages raw (with byte counts) and as decoded for the receiver                                                                                             |
-| `POST /api/episodes/{id}/replay`                  | Replays the episode from its trace and reports whether it is faithful                                                                                       |
-| `GET /api/populations/{id}/lineage`               | Every protocol version with parent, status and evaluation decision                                                                                          |
-| `GET /api/protocols/{id}`                         | Source and unified diff against its parent                                                                                                                  |
-| `GET /api/evaluations?population_id=`             | Evaluation records with evidence (evaluator and operators)                                                                                                  |
-| `GET /api/agent/protocols/{hash}?population_id=`  | The agent-scoped protocol view                                                                                                                              |
+| Method and path                                   | What                                                                                                                                                                         |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/experiments`, `POST /api/experiments`   | List experiments, or register one from a config (validated)                                                                                                                  |
+| `GET /api/experiments/{id}`                       | Config, runs (label, arm, seed, status), populations                                                                                                                         |
+| `GET /api/experiments/{id}/comparison`            | Per-arm summary with confidence intervals, paired differences, Pareto                                                                                                        |
+| `GET /api/experiments/{id}/export.csv` / `.jsonl` | One row per episode: score, every metric, reproducibility metadata                                                                                                           |
+| `GET /api/experiments/{id}/report.md`             | Markdown research report (labelled synthetic for mock models)                                                                                                                |
+| `POST /api/experiments/launch`                    | Register an experiment and queue one run per arm label and seed (body: `config`, optional `labels`, `limit`, `split`)                                                        |
+| `POST /api/experiments/{id}/variants`             | Queue probe (`probes: ["corrupt:0.05", "version_mismatch"]`) and final-test (`final_test: true`) variants of the finished runs; the final test freezes them                  |
+| `GET /api/approvals`                              | Evaluations held for an operator (`promotion.manual_approval`), with the evaluator's evidence. Operators only                                                                |
+| `POST /api/evaluations/{id}/decision`             | `{"decision": "approve" or "decline", "note"}`: records the operator's decision, then the evaluator applies it in its own transaction (activates or rejects). Operators only |
+| `GET /api/experiments/{id}/progress`              | Per run: status, episodes done of planned, latest generation                                                                                                                 |
+| `GET /api/experiments/{id}/events`                | Server-sent `progress` events whenever a run changes; `done` when all finish                                                                                                 |
+| `POST /api/runs/{id}/pause` / `resume` / `cancel` | Takes effect between episodes or generations; recorded as run events                                                                                                         |
+| `GET /api/runs/{id}/events`                       | The run's append-only event log (submitted, pause, resume, cancel, episode, generation, finished)                                                                            |
+| `GET /api/runs/{id}`                              | Status, episodes and evolution generations                                                                                                                                   |
+| `GET /api/episodes/{id}/trace`                    | Messages raw (with byte counts) and as decoded for the receiver                                                                                                              |
+| `POST /api/episodes/{id}/replay`                  | Replays the episode from its trace and reports whether it is faithful                                                                                                        |
+| `GET /api/populations/{id}/lineage`               | Every protocol version with parent, status and evaluation decision                                                                                                           |
+| `GET /api/protocols/{id}`                         | Source and unified diff against its parent                                                                                                                                   |
+| `GET /api/evaluations?population_id=`             | Evaluation records with evidence (evaluator and operators)                                                                                                                   |
+| `GET /api/agent/protocols/{hash}?population_id=`  | The agent-scoped protocol view                                                                                                                                               |
 
 The same report and exports are available offline: `ace report EXPERIMENT_ID` and `ace export EXPERIMENT_ID --format csv|jsonl`, both using `ACE_DATABASE_URL`.
 
