@@ -97,3 +97,43 @@ A platform defect contributed. Test failures reached the agent with an empty mes
 - Arm D's private-notes shorthand used the fewest bytes, 64% below English, while losing an eighth of the fields.
 - With 10 tasks and one seed these are observations, not findings.
 - The control's 0.24 is field-level guessing.
+
+## 2026-12-09: arms D to F with real agents, second and third attempts (ACE-60)
+
+These are real runs: Qwen3.6 played every role on the record family, seed 1.
+
+**Second attempt** (Job `ace-run-20261209-214808`, image `a9ee72e`). The agents could now see why a test case failed (#36). In generation 0 the arm E proposer read `ValueError: Invalid priority`, proposed a fixed child, passed 8 of 8 public tests, and the peer accepted it. The evaluator promoted it: **the first agent-evolved codec**. In generation 1 the gateway cut off a long completion (`502 … did not send headers within 120s`) and the Job died. Fixed in #37: completions stream, and a failed model call ends only the agent's turn.
+
+**Third attempt** (Job `ace-run-20261209-221610`, image `7cca624`). Evolution experiments `d40725a9-…` (E) and `900b43cd-…` (F). Matched experiment `d2e389d2-…`.
+
+- **Evolution works.** Over four generations each, the agents proposed five versions per arm. E promoted two in succession and F promoted two; the newer replaced the older (retired).
+  - The surviving E codec (`0715070cb7ce`, [source](evolved/m5-E-0715070cb7ce.py.txt)) is a hand-rolled binary record layout:
+    - a length-prefixed tracking code;
+    - fixed three-byte airport codes;
+    - 16-bit weight and pieces;
+    - one flags byte packing priority (2 bits), hazardous and insured.
+  - The F codec (`57344041a6d4`, [source](evolved/m5-F-57344041a6d4.py.txt)) is stateful and packs the same flags.
+  - Both are about 26 bytes per record, against 130 for the reference JSON codec and 112 for msgpack. That is a fivefold reduction, invented by the agents.
+  - Tokens: E 158k (proposer) and 44k (peer); F 75k and 26k.
+  - The rejected candidates failed on real errors: a missing `express` priority, a wrong state signature, a nested `record` key.
+- **The matched comparison exposed a platform defect.** E and F scored 0.28 and 0.33 field accuracy (success 0.125), near the control's 0.23. The codecs were written for the payload `{"record": {...}}`. The LLM sender was never told that shape, so its sends failed to encode, and it retried up to 16 model calls per episode. Only one message was delivered in eight episodes, and these failures were not even counted. Fixed in #43: the sender is told the payload schema, and failed encodes are counted and explained. **These E and F numbers measure the defect, not the protocols.** The milestone-7 multi-seed run measures them again with the fix.
+
+**Matched comparison**, 8 tasks per arm. The run stopped when the next task would have exceeded the 5400 s time budget, after 689k tokens.
+
+| Arm              | Field accuracy | Success | Mean wire bytes  | p50 episode |
+| ---------------- | -------------- | ------- | ---------------- | ----------- |
+| control          | 0.23           | 0.00    | 0                | 10.8 s      |
+| A (English)      | 1.00           | 1.00    | 177.8            | 11.2 s      |
+| B (≤ 48 bytes)   | 0.42           | 0.25    | 58.2             | 29.5 s      |
+| C msgpack        | 1.00           | 1.00    | 111.9            | 6.9 s       |
+| C msgpack + zstd | 1.00           | 1.00    | 119.5            | 9.0 s       |
+| D (shorthand)    | 1.00           | 1.00    | 64.8             | 11.7 s      |
+| E (evolved)      | 0.28           | 0.125   | 3.6              | 93.1 s      |
+| F (evolved)      | 0.33           | 0.125   | 3.5 (3.8 amort.) | 90.7 s      |
+
+**Reading it.**
+
+- Arm D (private notes, then shorthand) reached full accuracy at 64.8 bytes per message: 64% below English and 42% below msgpack. These are observations from 8 tasks and one seed.
+- Arm B's 48-byte cap breaks the record.
+- Zstd makes messages this short larger, not smaller.
+- F's amortized bytes exceed its wire bytes: its preset state was charged once (ACE-60, criterion 2).

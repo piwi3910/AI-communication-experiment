@@ -1,0 +1,57 @@
+# Arm F protocol evolved by Qwen3.6 agents and promoted by the evaluator
+# (experiment 900b43cd-d792-46a8-8c65-d01c0f1e447d, version 57344041a6d418d60eca112f27bd5c582562c22588476e090a8a4da8717c94dd).
+# Agent-written code, kept as a research artifact: never imported or executed outside the sandbox.
+
+import struct
+
+ABI_VERSION = 1
+STATEFUL = True
+
+PRIORITY_MAP = {"standard": 0, "economy": 1, "express": 2, "priority": 3}
+PRIORITY_REVERSE = {0: "standard", 1: "economy", 2: "express", 3: "priority"}
+
+def initial_state():
+    return {}
+
+def encode(payload, state):
+    record = payload["record"]
+    tracking = record["tracking"].encode("ascii")
+    origin = record["origin"].encode("ascii")
+    destination = record["destination"].encode("ascii")
+    weight_kg = record["weight_kg"]
+    pieces = record["pieces"]
+    priority = PRIORITY_MAP[record["priority"]]
+    hazardous = 1 if record["hazardous"] else 0
+    insured = 1 if record["insured"] else 0
+    
+    # Pack priority, hazardous, and insured into a single byte
+    # 2 bits for priority, 1 bit for hazardous, 1 bit for insured
+    combined = (priority << 4) | (hazardous << 1) | insured
+    
+    data = struct.pack("!10s3s3sHHB", tracking, origin, destination, weight_kg, pieces, combined)
+    return data, state
+
+def decode(data, state):
+    if len(data) != 21:
+        raise ValueError("Invalid data length")
+    
+    tracking, origin, destination, weight_kg, pieces, combined = struct.unpack("!10s3s3sHHB", data)
+    
+    priority = (combined >> 4) & 0x0F
+    hazardous = (combined >> 1) & 0x01
+    insured = combined & 0x01
+    
+    if priority not in (0, 1, 2, 3):
+        raise ValueError("Invalid priority")
+    
+    record = {
+        "tracking": tracking.decode("ascii"),
+        "origin": origin.decode("ascii"),
+        "destination": destination.decode("ascii"),
+        "weight_kg": weight_kg,
+        "pieces": pieces,
+        "priority": PRIORITY_REVERSE[priority],
+        "hazardous": bool(hazardous),
+        "insured": bool(insured)
+    }
+    return {"record": record}, state
