@@ -137,6 +137,17 @@
             ],
             "title": "Limit"
           },
+          "observer_examples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observer Examples"
+          },
           "probes": {
             "default": [],
             "items": {

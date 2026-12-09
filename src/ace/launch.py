@@ -18,6 +18,8 @@ Budgets apply per run: each arm gets the configured budget, so arms stay matched
 """
 
 import asyncio
+import dataclasses
+import json
 import tempfile
 import time
 import uuid
@@ -140,6 +142,13 @@ async def execute(
         from sqlalchemy import create_engine
 
         evaluator = create_engine(evaluator_url)
+    if plan.get("variant") == "observer":
+        try:
+            await _observe(run, token, plan, config, experiment, store, evaluator)
+        finally:
+            if owned:
+                evaluator.dispose()
+        return
     protocols: dict[Arm, Any] = {}
     probe = Probe(plan["probe"]["kind"], plan["probe"]["rate"]) if plan.get("probe") else None
     mismatch = None
@@ -282,6 +291,154 @@ async def execute(
                 s.commit()
 
 
+async def _observe(
+    run: m.Run,
+    token: CancelToken,
+    plan: dict[str, Any],
+    config: ExperimentConfig,
+    experiment: m.Experiment,
+    store: Any,
+    evaluator: Engine,
+) -> None:
+    """The observer variant (``ace.observer``): the base run's first ``examples``
+    messages (in task order) are examples; every later message is a test."""
+    from ace.agents import Agent, Budget, FileMemoryStore, Tool
+    from ace.agents.runtime import ToolOutcome
+    from ace.episode import CHOOSE, SUBMIT_RECORD, EpisodeResult, configured_adapter
+    from ace.evaluator.scoring import score_record, score_referential
+    from ace.evaluator.service import score_episode
+    from ace.observer import PROMPT, Example, meaning, observable, observer_input
+    from ace.recording import Recorder
+
+    engine = token._engine
+    base_run = uuid.UUID(plan["base_run"])
+    label, seed = str(plan["label"]), run.seed
+    tasks = {k: uuid.UUID(v) for k, v in plan["tasks"].items()}
+    by_row = {v: k for k, v in tasks.items()}
+    generated = {st.task.id: st for st in tasks_for(config, plan["split"])[: plan["limit"]]}
+    with Session(engine) as s:
+        sent = s.execute(
+            select(m.Episode.task_id, m.Message.payload_artifact_hash, m.Message.codec)
+            .join(m.Message, m.Message.episode_id == m.Episode.id)
+            .where(m.Episode.run_id == base_run, m.Message.seq == 0)
+        ).all()
+        recorded = set(s.scalars(select(m.Episode.task_id).where(m.Episode.run_id == run.id)))
+    messages = {
+        by_row[task_id]: observable(store.get(digest), codec)
+        for task_id, digest, codec in sent
+        if task_id in by_row
+    }
+    order = [gid for gid in generated if gid in messages]  # the split's task order
+    k = int(plan["examples"])
+    family = config.task.family
+    examples = [
+        Example(messages[g], meaning(family, generated[g].task.sender_view)) for g in order[:k]
+    ]
+    tests = [g for g in order[k:] if tasks[g] not in recorded]
+    act_spec = CHOOSE if family == "referential" else SUBMIT_RECORD
+    endpoint_model = config.models[config.roles.receiver].model
+    budget = Budget(
+        tokens=config.budgets.tokens // 2, seconds=config.budgets.wall_clock_seconds / 2
+    )
+    with tempfile.TemporaryDirectory() as tmp, Session(engine, expire_on_commit=False) as s:
+        memory = FileMemoryStore(Path(tmp))
+        recorder = Recorder.for_launched_run(
+            s,
+            config,
+            store,
+            experiment=experiment,
+            run_id=run.id,
+            label=label,
+            seed=seed,
+            tasks=tasks,
+            population=f"{label}@observer/seed-{seed}",
+        )
+        started = time.monotonic()
+        for i, gid in enumerate(tests, 1):
+            await token.check()
+            st = generated[gid]
+            task = st.task
+            action: dict[str, Any] = {}
+
+            async def act(args: dict[str, Any], action: dict[str, Any] = action) -> ToolOutcome:
+                if family == "referential":
+                    action["id"] = str(args.get("id", ""))
+                else:
+                    rec = args.get("record")
+                    action["record"] = rec if isinstance(rec, dict) else None
+                return ToolOutcome(json.dumps({"recorded": True}), end_turn=True)
+
+            adapter = configured_adapter(config, "receiver", seed)
+            observer = Agent(
+                name="receiver",
+                system_prompt=PROMPT[family],
+                adapter=adapter,
+                tools=[Tool(act_spec, act)],
+                memory=memory.for_agent(f"observer-{run.id}-{i}", "receiver"),
+                budget=budget,
+                seed=seed,
+            )
+            t0 = time.monotonic()
+            try:
+                result = await observer.run(
+                    observer_input(examples, messages[gid], task.receiver_view)
+                )
+            finally:
+                close = getattr(adapter, "aclose", None)
+                if close is not None:
+                    await close()
+            score = (
+                score_referential(task.answer, action.get("id"))
+                if family == "referential"
+                else score_record(task.answer, action.get("record"))
+            )
+            trace = {
+                "episode_id": None,
+                "observer": True,
+                "base_run": str(base_run),
+                "examples": [e.message for e in examples],
+                "message": messages[gid],
+                "receiver_view": task.receiver_view,
+                "context": [dataclasses.asdict(c) for c in observer.context],
+                "action": action,
+            }
+            episode_id = str(uuid.uuid4())
+            trace["episode_id"] = episode_id
+            r = EpisodeResult(
+                episode_id=episode_id,
+                run_id=str(run.id),
+                arm=Arm(run.arm),
+                seed=seed,
+                config_hash=config.config_hash(),
+                task=task,
+                action=action,
+                score=score,
+                messages=[],
+                rejected=[],
+                sender=None,
+                receiver=result,
+                seconds=time.monotonic() - t0,
+                trace_hash=store.put(json.dumps(trace, default=str, sort_keys=True).encode()),
+                agent_models={"receiver": endpoint_model},
+            )
+            recorder.episode(r, split_task=st, config=config, label=label)
+            s.commit()
+            with Session(evaluator) as es, es.begin():
+                score_episode(es, uuid.UUID(episode_id))
+            log_event(
+                s,
+                run.id,
+                "episode",
+                {
+                    "done": i + len(recorded),
+                    "total": len(order) - k,
+                    "episode_id": episode_id,
+                    "seconds": round(time.monotonic() - started, 3),
+                },
+            )
+            s.commit()
+
+
 def _evolved(
     s: Session, store: Any, experiment_id: uuid.UUID, arm: str, seed: int
 ) -> tuple[Any, Any]:
@@ -321,6 +478,7 @@ def launch_variants(
     probes: Sequence[Probe] = (),
     final_test: bool = False,
     limit: int | None = None,
+    observer_examples: int | None = None,
 ) -> list[uuid.UUID]:
     """Queue variants of an experiment's finished runs, one per base run:
 
@@ -330,6 +488,10 @@ def launch_variants(
     - the **final test** freezes the base run (its protocol can no longer change)
       and plays the sealed test split once, which the evaluator opens only for a
       frozen run. For referential tasks it holds held-out attribute combinations.
+
+    - the **observer** (``ace.observer``) reads the base run's messages: the first
+      ``observer_examples`` (with what their sender described) teach it, and it
+      decodes the rest.
 
     Arms E and F reuse the protocol their base run evolved; nothing evolves here."""
     from ace.evaluator.final_test import freeze_run, open_final_test
@@ -376,12 +538,19 @@ def launch_variants(
         wanted: list[tuple[str, Probe | None]] = [(p.name, p) for p in probes]
         if final_test:
             wanted.append(("test", None))
+        if observer_examples is not None:
+            if observer_examples < 1:
+                raise ValueError("the observer needs at least one example")
+            wanted.append(("observer", None))
         for r in bases:
             assert r.plan is not None
             for name, probe in wanted:
                 if probe is not None and not probe.applies_to(Arm(r.arm)):
                     continue
+                if name == "observer" and Arm(r.arm) is Arm.CONTROL:
+                    continue  # no messages to observe
                 label = r.plan["label"]
+                test = name == "test"
                 run = m.Run(
                     id=uuid.uuid4(),
                     experiment_id=experiment_id,
@@ -393,11 +562,12 @@ def launch_variants(
                         "label": label,
                         "variant": name,
                         "base_run": str(r.id),
-                        "split": "test" if probe is None else r.plan["split"],
-                        "limit": limit if probe is None else r.plan["limit"],
-                        "tasks": test_ids if probe is None else r.plan["tasks"],
-                        "held_out": held_out if probe is None else [],
+                        "split": "test" if test else r.plan["split"],
+                        "limit": limit if test else r.plan["limit"],
+                        "tasks": test_ids if test else r.plan["tasks"],
+                        "held_out": held_out if test else [],
                         "probe": probe.as_dict() if probe else None,
+                        "examples": observer_examples if name == "observer" else None,
                     },
                 )
                 s.add(run)

@@ -63,6 +63,7 @@ A launch registers the experiment and creates the matched task set once (tasks a
 `POST /api/experiments/{id}/variants` queues one variant per finished run of the experiment. Arms E and F reuse the protocol their run evolved, and nothing evolves again.
 
 - **Final test** (`final_test: true`): freezes each base run, then plays the sealed test split once. The evaluator opens the test split only for frozen runs. For referential tasks the test split includes held-out attribute combinations. The report's **Generalization** section sets validation accuracy beside test in-distribution and test held-out accuracy.
+- **Observer** (`observer_examples: K`): a third agent reads each run's messages. It learns from the first K, with what their sender described, decodes the rest, and the evaluator scores it like a receiver. The report's **Observer** section compares it with the arm's own receiver. A and C are the readable controls (`ace.observer` lists what the observer may see).
 - **Probes** (`ace.probes`):
   - `corrupt:<rate>` flips that share of the transmitted bytes, at least one.
   - `version_mismatch` makes the receiver run another protocol version. Arm C swaps msgpack and CBOR. Arms E and F decode with the parent version or the reference codec. Only arms C, E and F are probed this way.

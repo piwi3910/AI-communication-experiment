@@ -86,3 +86,25 @@ async def test_final_test_and_probes_are_reported_apart(
     }
     assert rob[("C:msgpack", "version-mismatch")]["undecodable_rate"] is not None
     assert rob[("A", "corrupt-0.2")]["difference"]["pairs"] == 3 * len(config.seeds)
+
+
+async def test_an_observer_decodes_a_runs_messages_from_examples(
+    migrated_engine: Engine, evaluator: Engine
+) -> None:
+    config = load_config(CONFIG)
+    eid = launch(migrated_engine, config, labels=["control", "A", "C:msgpack"], limit=5)
+    await _drain(migrated_engine, evaluator)
+    created = launch_variants(migrated_engine, eid, observer_examples=2)
+    assert len(created) == 2 * len(config.seeds)  # control has no messages to observe
+    await _drain(migrated_engine, evaluator)
+    with Session(migrated_engine) as s:
+        rows = analysis.episode_rows(s, eid)
+        statuses = set(s.scalars(select(m.Run.status).where(m.Run.experiment_id == eid)))
+    assert statuses == {"succeeded"}
+    obs = {o["label"]: o for o in analysis.observer(rows)}
+    assert set(obs) == {"A", "C:msgpack"}
+    for o in obs.values():  # 5 tasks, 2 examples: 3 tests per seed, all scored
+        assert o["observer"]["episodes"] == 3 * len(config.seeds)
+        assert o["difference"]["pairs"] == 3 * len(config.seeds)
+    observed = [r for r in rows if r["label"].endswith("@observer")]
+    assert all(r["metrics"]["bytes.wire"] == 0 for r in observed)  # it sends nothing

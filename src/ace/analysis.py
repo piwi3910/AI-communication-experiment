@@ -393,6 +393,29 @@ def robustness(
     return out
 
 
+def observer(
+    rows: list[dict[str, Any]], seeds: Sequence[int] | None = None
+) -> list[dict[str, Any]]:
+    """Per arm: how well an outside observer (``ace.observer``) decoded the arm's
+    messages from examples, next to the arm's own receiver on the same tasks."""
+    out = []
+    for label in dict.fromkeys(r["label"] for r in base_rows(rows)):
+        seen = [r for r in rows if r["label"] == f"{label}@observer"]
+        if not seen:
+            continue
+        tested = {(r["task_id"], r["seed"]) for r in seen}
+        receiver = [r for r in rows if r["label"] == label and (r["task_id"], r["seed"]) in tested]
+        out.append(
+            {
+                "label": label,
+                "observer": _accuracy(seen),
+                "receiver": _accuracy(receiver),
+                "difference": paired(receiver, seen, label, seeds)["accuracy"],
+            }
+        )
+    return out
+
+
 def to_jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(r, sort_keys=True, default=str) + "\n" for r in rows)
 
@@ -574,6 +597,28 @@ def report_markdown(
                 f"{_fmt(x['probed']['accuracy'], 3)} | {_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} | "
                 f"{_ci(d['seed_ci'], 3)} | {_fmt(x['undecodable_rate'], 2)} "
                 f"{_ci(x['undecodable_ci'])} |"
+            )
+    obs = observer(rows, configured_seeds)
+    if obs:
+        lines += [
+            "",
+            "## Observer: can an outsider read the protocol?",
+            "",
+            "An observer that never shared the protocol sees example messages from a run "
+            "(with what each sender described), then decodes the run's other messages. "
+            "English (A) and a fixed serialization (C) are the readable controls. Field "
+            "accuracy with 95% t intervals; the difference is observer minus the arm's own "
+            "receiver on the same tasks.",
+            "",
+            "| Arm | Observer accuracy | Observer success | Receiver accuracy | Difference |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for o in obs:
+            ob, rc, d = o["observer"], o["receiver"], o["difference"]
+            lines.append(
+                f"| {o['label']} | {_fmt(ob['accuracy'], 3)} {_ci(ob['accuracy_ci'])} "
+                f"({ob['episodes']}) | {_fmt(ob['success_rate'], 2)} {_ci(ob['success_ci'])} | "
+                f"{_fmt(rc['accuracy'], 3)} | {_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} |"
             )
     lines += [
         "",
