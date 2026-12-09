@@ -1,0 +1,121 @@
+# Arm E protocol evolved by Qwen3.6 agents and promoted by the evaluator
+# (experiment d40725a9-2b44-4878-afa4-cb8b72f8eb6c, version 0715070cb7ce6b2f2cc1388b96741808a8f16bd08acf1157cf8bdaf781712552).
+# Agent-written code, kept as a research artifact: never imported or executed outside the sandbox.
+
+import struct
+from typing import Dict, Any
+
+ABI_VERSION = 1
+
+PRIORITY_MAP = {
+    "economy": 0,
+    "standard": 1,
+    "express": 2,
+}
+
+PRIORITY_REVERSE = {
+    0: "economy",
+    1: "standard",
+    2: "express",
+}
+
+def encode(payload: dict) -> bytes:
+    record = payload["record"]
+    result = bytearray()
+    
+    # tracking: 1-byte length prefix + string
+    tracking = record["tracking"]
+    result.append(len(tracking))
+    result.extend(tracking.encode('ascii'))
+    
+    # origin: 3 bytes (fixed)
+    origin = record["origin"]
+    result.extend(origin.encode('ascii'))
+    
+    # destination: 3 bytes (fixed)
+    destination = record["destination"]
+    result.extend(destination.encode('ascii'))
+    
+    # weight_kg: 2-byte unsigned int (big-endian)
+    weight_kg = record["weight_kg"]
+    result.extend(struct.pack('!H', weight_kg))
+    
+    # pieces: 2-byte unsigned int (big-endian)
+    pieces = record["pieces"]
+    result.extend(struct.pack('!H', pieces))
+    
+    # flags byte: bits 0-1 = priority, bit 2 = hazardous, bit 3 = insured
+    priority_val = PRIORITY_MAP[record["priority"]]
+    hazardous = 1 if record["hazardous"] else 0
+    insured = 1 if record["insured"] else 0
+    flags = (priority_val << 0) | (hazardous << 2) | (insured << 3)
+    result.append(flags)
+    
+    return bytes(result)
+
+def decode(data: bytes) -> dict:
+    if not isinstance(data, bytes):
+        raise TypeError("Expected bytes")
+    
+    offset = 0
+    
+    # tracking: 1-byte length prefix
+    if len(data) < offset + 1:
+        raise ValueError("Data too short for tracking length")
+    tracking_len = data[offset]
+    offset += 1
+    if len(data) < offset + tracking_len:
+        raise ValueError("Data too short for tracking string")
+    tracking = data[offset:offset+tracking_len].decode('ascii')
+    offset += tracking_len
+    
+    # origin: 3 bytes
+    if len(data) < offset + 3:
+        raise ValueError("Data too short for origin")
+    origin = data[offset:offset+3].decode('ascii')
+    offset += 3
+    
+    # destination: 3 bytes
+    if len(data) < offset + 3:
+        raise ValueError("Data too short for destination")
+    destination = data[offset:offset+3].decode('ascii')
+    offset += 3
+    
+    # weight_kg: 2-byte unsigned int
+    if len(data) < offset + 2:
+        raise ValueError("Data too short for weight_kg")
+    weight_kg = struct.unpack('!H', data[offset:offset+2])[0]
+    offset += 2
+    
+    # pieces: 2-byte unsigned int
+    if len(data) < offset + 2:
+        raise ValueError("Data too short for pieces")
+    pieces = struct.unpack('!H', data[offset:offset+2])[0]
+    offset += 2
+    
+    # flags byte
+    if len(data) < offset + 1:
+        raise ValueError("Data too short for flags")
+    flags = data[offset]
+    offset += 1
+    
+    priority_val = flags & 0x03
+    if priority_val not in PRIORITY_REVERSE:
+        raise ValueError(f"Invalid priority value: {priority_val}")
+    priority = PRIORITY_REVERSE[priority_val]
+    
+    hazardous = bool(flags & 0x04)
+    insured = bool(flags & 0x08)
+    
+    return {
+        "record": {
+            "tracking": tracking,
+            "origin": origin,
+            "destination": destination,
+            "weight_kg": weight_kg,
+            "pieces": pieces,
+            "priority": priority,
+            "hazardous": hazardous,
+            "insured": insured
+        }
+    }
