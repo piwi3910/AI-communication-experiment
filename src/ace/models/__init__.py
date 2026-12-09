@@ -47,4 +47,5 @@ def build_adapter(endpoint: ModelEndpoint, *, seed: int = 0) -> ModelAdapter:
         temperature=endpoint.temperature,
         max_tokens=endpoint.max_tokens,
         quantization=endpoint.quantization,
+        stream=endpoint.stream,
     )

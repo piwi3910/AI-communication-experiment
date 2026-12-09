@@ -23,6 +23,7 @@ class StopReason(StrEnum):
     TOKEN_BUDGET = "token_budget"
     TIME_BUDGET = "time_budget"
     MAX_STEPS = "max_steps"
+    MODEL_ERROR = "model_error"  # the model call failed after its retries
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,9 @@ class AgentResult:
     tool_calls: list[ToolCall] = field(default_factory=list)
     tokens_used: int = 0
     seconds_used: float = 0.0
+    error: str | None = None
+    """Why the model call failed, when stop_reason is MODEL_ERROR (type and message,
+    never request contents or keys)."""
 
 
 def _tokens(c: Completion) -> int:
@@ -96,7 +100,11 @@ class Agent:
             if self._clock() - started >= self.budget.seconds:
                 return self._stop(result, StopReason.TIME_BUDGET, started)
 
-            completion = await self.adapter.complete(list(self.context), specs, seed=self.seed)
+            try:
+                completion = await self.adapter.complete(list(self.context), specs, seed=self.seed)
+            except Exception as e:  # recorded, so the turn's tokens so far stay counted
+                result.error = f"{type(e).__name__}: {str(e)[:300]}"
+                return self._stop(result, StopReason.MODEL_ERROR, started)
             result.completions.append(completion)
             result.tokens_used += _tokens(completion)
             reply = completion.message

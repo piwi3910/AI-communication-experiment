@@ -213,6 +213,7 @@ class LLMProposer:
                 "tokens": result.tokens_used,
                 "tool_calls": [c.name for c in result.tool_calls],
                 "final": _final(result),
+                "error": result.error,
                 "proposed": proposed,
                 "requested": requested,
             }
@@ -332,5 +333,6 @@ class LLMPeer:
                 "tokens": result.tokens_used,
                 "decided": decided,
                 "final": _final(result),
+                "error": result.error,
             }
         )

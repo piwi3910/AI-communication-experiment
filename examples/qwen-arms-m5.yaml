@@ -13,6 +13,7 @@ models:
     api_key_env: FASTLLM_API_KEY
     quantization: NVFP4
     temperature: 0.0
+    stream: true  # the gateway cuts off responses whose headers take over 120 s
     max_tokens: 8192
 roles:
   sender: qwen

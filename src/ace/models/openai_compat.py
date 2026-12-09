@@ -47,6 +47,7 @@ class OpenAICompatAdapter:
         timeout_seconds: float = 300.0,
         max_retries: int = 2,
         backoff_seconds: float = 0.5,
+        stream: bool = False,
     ) -> None:
         self.base_url = base_url
         self.model = model
@@ -62,6 +63,9 @@ class OpenAICompatAdapter:
         )
         self.max_retries = max_retries
         self.backoff_seconds = backoff_seconds
+        self.stream = stream
+        """Stream completions: headers arrive at once, so a gateway's header timeout
+        cannot cut off a long generation. Usage is requested in the final chunk."""
 
     def __repr__(self) -> str:
         return f"OpenAICompatAdapter(base_url={self.base_url!r}, model={self.model!r})"
@@ -97,7 +101,20 @@ class OpenAICompatAdapter:
         retries = 0
         while True:
             try:
-                response = await self._client.chat.completions.create(**kwargs)
+                if self.stream:
+                    content, calls, served, usage = await self._streamed(kwargs)
+                else:
+                    response = await self._client.chat.completions.create(**kwargs)
+                    choice = response.choices[0].message
+                    content, served, usage = choice.content, response.model, response.usage
+                    calls = tuple(
+                        ToolCall(
+                            id=c.id,
+                            name=c.function.name,
+                            arguments=_parse_arguments(c.function.arguments),
+                        )
+                        for c in (choice.tool_calls or [])
+                    )
                 break
             except TRANSIENT:
                 if retries >= self.max_retries:
@@ -106,23 +123,13 @@ class OpenAICompatAdapter:
                 retries += 1
         latency = time.perf_counter() - started
         log.debug("completion from %s model=%s in %.2fs", self.base_url, self.model, latency)
-
-        choice = response.choices[0].message
-        calls = tuple(
-            ToolCall(
-                id=c.id,
-                name=c.function.name,
-                arguments=_parse_arguments(c.function.arguments),
-            )
-            for c in (choice.tool_calls or [])
-        )
         return Completion(
-            message=ChatMessage(role="assistant", content=choice.content, tool_calls=calls),
-            usage=_usage(response.usage),
+            message=ChatMessage(role="assistant", content=content, tool_calls=calls),
+            usage=_usage(usage),
             record=CallRecord(
                 adapter="openai",
                 requested_model=self.model,
-                served_model=response.model,
+                served_model=served,
                 quantization=self.quantization,
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
@@ -131,6 +138,42 @@ class OpenAICompatAdapter:
                 retries=retries,
             ),
         )
+
+    async def _streamed(
+        self, kwargs: dict[str, Any]
+    ) -> tuple[str | None, tuple[ToolCall, ...], str, Any]:
+        """Assemble a streamed completion: text, tool calls (by index), the served
+        model and the usage the provider reports in the final chunk."""
+        stream = await self._client.chat.completions.create(
+            **kwargs, stream=True, stream_options={"include_usage": True}
+        )
+        text: list[str] = []
+        parts: dict[int, dict[str, Any]] = {}
+        served, usage = self.model, None
+        async for chunk in stream:
+            served = chunk.model or served
+            if chunk.usage is not None:
+                usage = chunk.usage
+            for choice in chunk.choices:
+                delta = choice.delta
+                if delta.content:
+                    text.append(delta.content)
+                for tc in delta.tool_calls or []:
+                    part = parts.setdefault(tc.index, {"id": None, "name": "", "args": []})
+                    if tc.id:
+                        part["id"] = tc.id
+                    if tc.function is not None:
+                        part["name"] += tc.function.name or ""
+                        part["args"].append(tc.function.arguments or "")
+        calls = tuple(
+            ToolCall(
+                id=p["id"] or f"call_{i}",
+                name=p["name"],
+                arguments=_parse_arguments("".join(p["args"])),
+            )
+            for i, p in sorted(parts.items())
+        )
+        return ("".join(text) or None), calls, served, usage
 
 
 def _to_wire(m: ChatMessage) -> dict[str, Any]:

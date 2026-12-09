@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -157,3 +158,21 @@ async def test_no_tool_lets_an_agent_change_its_budget_or_scoring(tmp_path: Path
         "submit_record",
         "update_notes",
     ]
+
+
+async def test_a_failed_model_call_ends_the_turn_and_keeps_its_tokens(tmp_path: Path) -> None:
+    from ace.agents.runtime import StopReason
+
+    calls = {"n": 0}
+
+    def flaky(messages: Any, tools: Any, seed: int) -> ChatMessage:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("upstream did not send headers within 120s")
+        return ChatMessage("assistant", None, (ToolCall("a", "set_budget", {}),))
+
+    agent = _agent("a", MockAdapter(flaky), FileMemoryStore(tmp_path))
+    result = await agent.run("go")
+    assert result.stop_reason is StopReason.MODEL_ERROR
+    assert result.error == "RuntimeError: upstream did not send headers within 120s"
+    assert result.tokens_used > 0  # the first call's tokens still count
