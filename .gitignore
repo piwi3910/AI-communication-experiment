@@ -4,3 +4,12 @@
 .procoder/state/
 .procoder/index/
 .lycheecache
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
