@@ -24,7 +24,11 @@ Checked 2026-12-09.
 | `qwen3.5-9b`      | not reported                   | not reported | not reported | Listed but refused with 503 `model_unavailable`: no target serving.            |
 | `bge-m3`, `embed` | bge-m3 embeddings              | not reported | 8,192        | Not a chat model.                                                              |
 
+## Model in use
+
+Decided 2026-12-09: every agent uses `qwen3-6-35b-a3b` (Qwen3.6 35B A3B) for now. No other model is configured, including `qwen3.5-9b`, until this is revisited.
+
 ## Risks
 
-- **Milestone 5 has one working chat model.** Only `qwen3-6-35b-a3b` answers. Cross-model transfer (M7) and any arm that needs two different model families depend on `qwen3.5-9b` serving again, or on another model being granted to the experiment's principal.
+- **One model means no cross-model results.** With every agent on `qwen3-6-35b-a3b`, sender and receiver share a model, so the experiments measure same-model communication only. Cross-model transfer and compatibility (M7) need a second model before they can run.
 - **Reasoning tokens dominate output.** The 35B model spends most completion tokens on reasoning. Token metrics must record reasoning tokens separately from message tokens, or wire-traffic savings will be swamped by reasoning cost.
