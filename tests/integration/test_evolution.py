@@ -339,7 +339,8 @@ def test_llm_agents_evolve_a_protocol_through_the_tools(lab: Lab, tmp_path: Path
     assert proposer.tokens_used > 0 and peer.tokens_used > 0
     with Session(lab.engine) as s:
         g = s.scalar(select(m.Generation).where(m.Generation.number == 0))
-        assert g is not None and g.record["spend"]["tokens"] >= proposer.tokens_used
+        first = proposer.transcript[0]["tokens"] + peer.transcript[0]["tokens"]
+        assert g is not None and g.record["spend"]["tokens"] >= first > 0
         assert Registry(s, lab.store).active(lab.population) == lab.version(promoted).id
         n = s.scalar(select(m.Negotiation.traffic_bytes))
     assert n and n > len("lossless on my tests")
