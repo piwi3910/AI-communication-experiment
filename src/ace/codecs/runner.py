@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from ace.codecs.validation import Problem, validate_source
+from ace.codecs.validation import Problem, is_stateful, validate_source
 from ace.sandbox import Limits, SandboxPool, SandboxResult, default_pool
 
 
@@ -82,11 +82,15 @@ class CodecRunner:
 
     def round_trip(self, source: str, payloads: list[dict[str, Any]]) -> RoundTripReport:
         """Encode every payload twice (determinism), decode it, compare canonically.
-        Stateless codecs only; stateful codecs replay through their state."""
+        A stateful codec runs the payloads in order through one session, twice."""
         problems = validate_source(source)
         if problems:
             msg = "; ".join(p.message for p in problems)
             return RoundTripReport("E_VALIDATION", msg, problems=problems)
+        if is_stateful(source):
+            from ace.codecs.session import stateful_round_trip
+
+            return stateful_round_trip(self, source, payloads)
         enc = [{"op": "encode", "payload": p} for p in payloads]
         first = self.pool.run(source, enc + enc, self.limits)
         if not first.ok:

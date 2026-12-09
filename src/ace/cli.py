@@ -49,6 +49,16 @@ def build_parser() -> argparse.ArgumentParser:
     runtime = sub.add_parser("runtime", help="manage the pinned WASI runtime codecs run in")
     runtime.add_argument("action", choices=["fetch", "path"])
 
+    evolve = sub.add_parser(
+        "evolve", help="evolve arm E/F protocols with LLM agents, then compare every arm"
+    )
+    evolve.add_argument("config", type=Path, help="experiment config (YAML)")
+    evolve.add_argument("--arms", nargs="+", default=["E", "F"], choices=["E", "F"])
+    evolve.add_argument("--matched", action="store_true", help="then run every configured arm")
+    evolve.add_argument("--limit", type=int, help="matched: only the first N validation tasks")
+    evolve.add_argument("--out", type=Path, default=Path(".ace"))
+    evolve.add_argument("--skip-check", action="store_true", help="do not check the models first")
+
     check = sub.add_parser("check", help="check that the gateway and every configured model answer")
     check.add_argument("config", type=Path, help="experiment config (YAML)")
     for p in (run, matched):
@@ -175,6 +185,83 @@ def _protocols(specs: list[str]) -> dict[Arm, Any]:
     return out
 
 
+def _evolve(args: argparse.Namespace) -> int:
+    from ace.agents import FileMemoryStore
+    from ace.codecs.runner import CodecRunner
+    from ace.db import agent_database_url, database_url, evaluator_database_url
+    from ace.evolve import evolve_arm, protocols_from, write
+    from ace.matched import entries_for, run_matched
+    from ace.store import FileStore
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as e:
+        print(e, file=sys.stderr)
+        return 2
+    evaluator, agent = evaluator_database_url(), agent_database_url()
+    if not (os.environ.get("ACE_DATABASE_URL") and evaluator and agent):
+        print(
+            "evolve needs ACE_DATABASE_URL, ACE_EVALUATOR_DATABASE_URL and "
+            "ACE_AGENT_DATABASE_URL: agents and the evaluator run on their own roles",
+            file=sys.stderr,
+        )
+        return 2
+    if not _preflight(config, args):
+        return 3
+    out = args.out / "evolve" / uuid.uuid4().hex[:12]
+    store = FileStore(args.out / "artifacts")
+    runner = CodecRunner()
+    reports = [
+        evolve_arm(
+            config,
+            arm,
+            owner_url=database_url(),
+            evaluator_url=evaluator,
+            agent_url=agent,
+            store=store,
+            runner=runner,
+            out=out,
+        )
+        for arm in args.arms
+    ]
+    write(out, "evolution.json", reports)
+    for r in reports:
+        if r["active"]:
+            (out / f"protocol-{r['arm']}.py").write_text(r["active"]["source"])
+    summary: dict[str, Any] = {
+        "evolution": [
+            {k: r[k] for k in ("arm", "experiment_id", "stop_reason", "tokens", "active")}
+            | {"versions": len(r["versions"])}
+            for r in reports
+        ],
+        "local": str(out),
+    }
+    if args.matched:
+        done: list[Any] = []
+        result = asyncio.run(
+            run_matched(
+                entries_for(config, protocols=protocols_from(reports)),
+                store=store,
+                memory=FileMemoryStore(out / "memory"),
+                limit=args.limit,
+                on_episode=lambda e, t, r: done.append((e, t, r)),
+                experiment_id=out.name,
+                runner=runner,
+            )
+        )
+        summary["matched"] = {
+            "config_hash": config.config_hash(),
+            "split": result.split,
+            "synthetic": any(m.kind == "mock" for m in config.models.values()),
+            "arms": result.report(),
+            "budget": result.budget,
+            "recorded": _record_matched(config, store, done),
+        }
+        write(out, "matched.json", summary["matched"])
+    print(json.dumps(summary, indent=2, default=str))
+    return 0
+
+
 def _check(args: argparse.Namespace) -> int:
     from ace.connectivity import check, report
 
@@ -250,5 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _runtime(args)
     if args.command == "check":
         return _check(args)
+    if args.command == "evolve":
+        return _evolve(args)
     build_parser().print_help()
     return 0

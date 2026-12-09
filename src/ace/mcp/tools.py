@@ -214,13 +214,17 @@ class AgentTools:
             raise ToolError("E_UNKNOWN_VERSION", "no such protocol version in your population")
         return row
 
-    def _runnable(self, s: Session, version: str) -> tuple[m.ProtocolVersion, str]:
+    def _runnable(
+        self, s: Session, version: str, *, stateful_ok: bool = False
+    ) -> tuple[m.ProtocolVersion, str]:
         v = self._version(s, version)
         if v.status in UNUSABLE:
             raise ToolError("E_UNUSABLE", f"a {v.status} version cannot run")
         source = self.store.get(v.source_artifact_hash).decode()
-        if is_stateful(source):
-            raise ToolError("E_UNSUPPORTED", "stateful codecs are not yet supported by the tools")
+        if is_stateful(source) and not stateful_ok:
+            raise ToolError(
+                "E_UNSUPPORTED", "a stateful codec runs only in sessions and test_protocol"
+            )
         return v, source
 
     def _peer(self, s: Session, peer: str) -> uuid.UUID:
@@ -428,7 +432,7 @@ class AgentTools:
         for case in public_cases:
             _payload(case)
         with self._session() as s:
-            v, source = self._runnable(s, candidate)
+            v, source = self._runnable(s, candidate, stateful_ok=True)
             version_id = v.id
         report = self.runner.round_trip(source, public_cases)
         with self._session() as s:

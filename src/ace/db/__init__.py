@@ -19,6 +19,11 @@ def database_url() -> str:
     return url
 
 
+def agent_database_url() -> str | None:
+    """The agent tools' own connection (role ``ace_agent``), if configured."""
+    return os.environ.get("ACE_AGENT_DATABASE_URL") or None
+
+
 def evaluator_database_url() -> str | None:
     """The evaluator's own connection (role ``ace_evaluator``), if configured."""
     return os.environ.get("ACE_EVALUATOR_DATABASE_URL") or None

@@ -253,3 +253,94 @@ def test_the_loop_stops_when_the_budget_is_spent(lab: Lab) -> None:
     with Session(lab.engine) as s:
         g = s.scalar(select(m.Generation))
         assert g is not None and g.stop_reason == "budget" and g.record["spend"]["tokens"] >= 50
+
+
+def _proposer_policy(source: str) -> Any:
+    """A stand-in for the LLM: propose ``source``, test it, request promotion."""
+    from ace.models import ChatMessage, ToolCall
+
+    def policy(messages: list[Any], _tools: list[Any], _seed: int) -> Any:
+        import json as _json
+
+        tool_turns = [_json.loads(m.content) for m in messages if m.role == "tool"]
+        if not tool_turns:
+            args = {"parent_version": None, "source": source, "rationale": "pack the schema"}
+            return ChatMessage("assistant", None, (ToolCall("p", "propose_protocol", args),))
+        last = tool_turns[-1]
+        if "created" in last:
+            call = ToolCall("t", "test_protocol", {"candidate": last["version"]})
+            return ChatMessage("assistant", None, (call,))
+        if "passed" in last:
+            version = tool_turns[0]["version"]
+            call = ToolCall("r", "request_promotion", {"candidate": version})
+            return ChatMessage("assistant", None, (call,))
+        return ChatMessage("assistant", "done")
+
+    return policy
+
+
+def _peer_policy(messages: list[Any], _tools: list[Any], _seed: int) -> Any:
+    import json as _json
+
+    from ace.models import ChatMessage, ToolCall
+
+    if any(m.role == "tool" for m in messages):
+        return ChatMessage("assistant", "reviewed")
+    (candidate,) = _json.loads(messages[1].content)["candidates"]
+    args = {"candidate": candidate, "decision": "accept", "note": "lossless on my tests"}
+    return ChatMessage("assistant", None, (ToolCall("n", "negotiate_protocol", args),))
+
+
+def test_llm_agents_evolve_a_protocol_through_the_tools(lab: Lab, tmp_path: Path) -> None:
+    from ace.agents.evolvers import LLMPeer, LLMProposer, Review
+    from ace.agents.memory import FileMemoryStore
+    from ace.models import MockAdapter
+    from ace.scripted.codecs import SHIPMENT
+
+    memory = FileMemoryStore(tmp_path / "mem")
+    review = Review()
+    samples = [{"record": RecordGenerator().generate(s).answer["record"]} for s in range(3)]
+    proposer = LLMProposer(
+        MockAdapter(_proposer_policy(SHIPMENT)),
+        memory.for_agent("e", "proposer"),
+        "E",
+        {"family": "record"},
+        samples,
+        review,
+    )
+    peer = LLMPeer(
+        MockAdapter(_peer_policy), memory.for_agent("e", "peer"), str(lab.proposer), samples, review
+    )
+    result = run_evolution(
+        owner=lab.owner,
+        evaluator=lab.evaluator,
+        population_id=lab.population,
+        run_id=lab.run,
+        seed=3,
+        participants=[
+            Participant(lab.tools(lab.proposer), proposer),
+            Participant(lab.tools(lab.peer), peer),
+        ],
+        trials=lab.trials(),
+        train_ids=lab.ids["train"],
+        validation_ids=lab.ids["validation"],
+        rules=Promotion(),
+        settings=Evolution(max_generations=2, plateau_generations=1),
+        budgets=BIG,
+    )
+    (promoted,) = proposer.candidates[:1]
+    assert result.generations[0].decisions == {str(lab.version(promoted).id): "promote"}
+    assert proposer.transcript[0]["tool_calls"] == [
+        "propose_protocol",
+        "test_protocol",
+        "request_promotion",
+    ]
+    assert peer.transcript[0]["decided"] == {promoted: "accept"}
+    assert proposer.tokens_used > 0 and peer.tokens_used > 0
+    with Session(lab.engine) as s:
+        g = s.scalar(select(m.Generation).where(m.Generation.number == 0))
+        first = proposer.transcript[0]["tokens"] + peer.transcript[0]["tokens"]
+        assert g is not None and g.record["spend"]["tokens"] >= first > 0
+        assert Registry(s, lab.store).active(lab.population) == lab.version(promoted).id
+        n = s.scalar(select(m.Negotiation.traffic_bytes))
+    assert n and n > len("lossless on my tests")

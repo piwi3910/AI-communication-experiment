@@ -2,6 +2,7 @@
 # Create or refresh the app's Secret `ace-env` in namespace ace, out of band:
 #   ACE_DATABASE_URL from shared-pg's Secret ace-pg,
 #   ACE_EVALUATOR_DATABASE_URL from ace-evaluator-pg (role ace_evaluator; deploy/kw/roles.sh),
+#   ACE_AGENT_DATABASE_URL from ace-agent-pg (role ace_agent: what the agent tools run as),
 #   FASTLLM_API_KEY from the macOS keychain.
 # Nothing is printed and nothing is written to the repository.
 set -euo pipefail
@@ -25,6 +26,7 @@ print(json.dumps({
     "stringData": {
         "ACE_DATABASE_URL": url("ace-pg"),
         "ACE_EVALUATOR_DATABASE_URL": url("ace-evaluator-pg"),
+        "ACE_AGENT_DATABASE_URL": url("ace-agent-pg"),
         "FASTLLM_API_KEY": key,
     },
 }))
