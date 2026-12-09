@@ -189,6 +189,7 @@ def comparison(experiment_id: uuid.UUID, reference: str | None = None) -> dict[s
         "arms": analysis.summaries_json(analysis.summarize(rows, reference, seeds)),
         "generalization": analysis.generalization(rows),
         "robustness": analysis.robustness(rows, seeds),
+        "observer": analysis.observer(rows, seeds),
     }
 
 
@@ -553,6 +554,8 @@ class VariantsIn(BaseModel):
     """``corrupt:<rate>`` or ``version_mismatch``."""
     final_test: bool = False
     limit: int | None = None
+    observer_examples: int | None = None
+    """Queue an observer per run, taught by this many of its messages."""
 
 
 @router.post("/experiments/{experiment_id}/variants", dependencies=[Admin], status_code=201)
@@ -573,6 +576,7 @@ def variants(experiment_id: uuid.UUID, body: VariantsIn) -> dict[str, Any]:
             probes=probes,
             final_test=body.final_test,
             limit=body.limit,
+            observer_examples=body.observer_examples,
         )
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
