@@ -443,3 +443,17 @@ def test_evolution_costs_report_the_archived_spend(lab: Lab) -> None:
     assert cost["tokens"] == spend["tokens"] > 0
     assert cost["trials"] == spend["trials"] > 0
     assert cost["trial_wire_bytes"] == spend["wire_bytes"]
+
+
+def test_a_kept_population_recovers_its_validation_tasks(lab: Lab) -> None:
+    """Arm G resuming after an interruption keeps populations that already evolved
+    and settles them on the validation tasks their evaluations recorded."""
+    from ace.competition import validation_ids
+
+    lab.evolve(lab.trials(), Evolution(max_generations=6, plateau_generations=2))
+    with Session(lab.engine) as s:
+        ids = validation_ids(s, lab.population)
+        empty = uuid.uuid4()
+        assert validation_ids(s, empty) == []
+    assert ids and set(ids) <= set(lab.ids["validation"])
+    assert not set(ids) & set(lab.ids["test"])

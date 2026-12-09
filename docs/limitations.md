@@ -43,7 +43,7 @@ These apply to every comparison the platform reports (`ace report`, the dashboar
 - **A resumed run loses in-memory state.** When a worker dies, its run resumes on another worker without repeating recorded tasks. Some state did not survive the worker:
   - arm D's private notes (they start empty again);
   - arm F's stateful codec session (the dictionary is set up again and charged again);
-  - an evolution interrupted mid-generation (its promoted protocol is kept, and the remaining generations are not run).
+  - an evolution interrupted mid-generation (its promoted protocol is kept, and the remaining generations are not run). For arm G this applies per population: populations that already evolved are kept, missing ones are evolved, and the competition is settled once all exist (`kept_after_interruption` in the run's competition event).
 
   The run's `resumed` event records what was kept.
 

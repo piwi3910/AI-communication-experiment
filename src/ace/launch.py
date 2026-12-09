@@ -182,9 +182,17 @@ async def execute(
             if Arm(run.arm) is Arm.G
             else f"{run.arm}/seed-{run.seed}/evolution"
         )
+        competed = Arm(run.arm) is Arm.G and any(
+            "competition" in (d or {})
+            for d in s.scalars(
+                select(m.RunEvent.detail).where(
+                    m.RunEvent.run_id == run.id, m.RunEvent.kind == "generation"
+                )
+            )
+        )
         evolved_before = (
             variant is None
-            and Arm(run.arm) in (Arm.E, Arm.F, Arm.G)
+            and (Arm(run.arm) in (Arm.E, Arm.F) or competed)
             and s.scalar(
                 select(m.Population.id).where(
                     m.Population.experiment_id == run.experiment_id,
