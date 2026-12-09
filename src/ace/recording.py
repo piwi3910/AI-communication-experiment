@@ -133,8 +133,8 @@ def persist(
     session.add_all(agents.values())
     task = m.Task(
         id=uuid.uuid4(),
-        family="referential",
-        generator_version="m1-referential-1",
+        family=result.task.family,
+        generator_version=result.task.generator_version,
         seed=result.seed,
         split="train",
         sender_view=result.task.sender_view,
