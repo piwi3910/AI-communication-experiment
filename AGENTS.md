@@ -4,9 +4,19 @@ This file provides guidance to AI coding agents working with code in this reposi
 
 ## Current state
 
-The repository has no code and no commits yet. Its only content is `emergent-communication-research.md`, the full brief for the project. Read it before doing anything here: it is the spec, and it defines the milestones and the acceptance criteria for each.
+Milestone 1 (the scaffold) is in progress. `emergent-communication-research.md` is the full brief: read it before doing anything here. It is the spec, and it defines the milestones and the acceptance criteria for each. The backlog, sprints and decision records live in the Orbit project ACE, worked through procoder.
 
-No build, lint or test commands exist yet. When milestone 1 (the scaffold) adds them, record them in this file.
+## Commands
+
+The project is a uv-managed Python 3.13 package (`src/ace`, tests in `tests/`).
+
+- `make setup`: `uv sync`, which creates `.venv` and installs everything.
+- `make lint`: `ruff check`, `ruff format --check` and `mypy` (strict). It exits non-zero on any finding.
+- `make format`: apply ruff formatting and safe fixes.
+- `make test`: the full pytest suite.
+- `make check`: lint, then test.
+- One test: `uv run pytest tests/test_cli.py::test_version_prints_package_version`.
+- The CLI: `uv run ace --help`.
 
 ## What is being built
 
