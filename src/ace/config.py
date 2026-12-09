@@ -46,6 +46,7 @@ class ModelEndpoint(_Strict):
     api_key_env: str | None = Field(
         default=None, description="Name of the environment variable holding the key."
     )
+    quantization: str | None = None
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     max_tokens: int = Field(default=1024, gt=0)
 
