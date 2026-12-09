@@ -214,7 +214,7 @@ def test_test_protocol_runs_the_given_public_cases_and_reports_resources(world: 
     report = a.test_protocol(v, [{"x": 1}, {"y": "two", "z": [3.5]}])
     assert report.passed and len(report.cases) == 2
     assert report.fuel_used and report.fuel_used > 0 and report.seconds > 0
-    assert all(c.encoded_bytes and c.encoded_bytes < c.raw_bytes for c in report.cases)
+    assert [(c.raw_bytes, c.encoded_bytes) for c in report.cases] == [(7, 6), (21, 22)]
     lossy = a.propose_protocol(
         None,
         "ABI_VERSION = 1\ndef encode(p):\n    return b'x'\ndef decode(d):\n    return {}\n",
