@@ -12,7 +12,8 @@ What this platform cannot yet show, and where an agent could still pass informat
 ## Open limitations
 
 - **Same-model communication only.** Every agent uses `qwen3-6-35b-a3b`. Cross-model transfer and compatibility (milestone 7) cannot run until a second model is available.
-- **Codec limits are wall-clock, not deterministic** (ACE-ADR-3). A codec near its time limit may succeed on one run and time out on another. Codec timeouts are recorded and reported.
+- **Codec timeouts are not deterministic.** Codec CPU is bounded by wasm fuel, which is deterministic (ACE-ADR-6): a codec that runs out of fuel does so on every run, with the same fuel used. A codec blocked outside the interpreter burns no fuel, so a wall-clock backstop (10 s by default) kills its worker. Whether that backstop fires can vary from run to run. Every `E_TIMEOUT` is recorded, and results that depend on one are flagged as not reproducible.
+- **The codec sandbox rests on wasmtime, not a kernel boundary.** Agent codecs run in CPython for WASI under wasmtime inside the app's worker processes (ACE-ADR-6). The guest gets no network, host filesystem, environment or subprocesses, but a wasmtime escape would reach the worker process. Static validation and an import guard sit in front as defense in depth. Codecs are limited to pure standard-library Python with no compression modules.
 - **The milestone-1 task is minimal.** The referential task in `ace.episode` has four candidates and three attributes. The task generators of milestone 2 replace it; nothing measured on it is a result.
 - **Evaluator isolation is structural, not yet enforced by credentials.** Hidden answers live in their own table (`task_answers`) and never enter an agent's context, but agents and the evaluator do not yet run under different database roles. ACE-35 adds that.
 - **Arm B token budgets are estimates.** A token budget counts about four characters per token, not the model's tokenizer. Byte budgets are exact.

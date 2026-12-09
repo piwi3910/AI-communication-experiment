@@ -39,7 +39,23 @@ def build_parser() -> argparse.ArgumentParser:
     matched.add_argument("--limit", type=int, help="run only the first N tasks of the split")
     matched.add_argument("--out", type=Path, default=Path(".ace"))
     matched.add_argument("--no-db", action="store_true", help="do not record to PostgreSQL")
+    runtime = sub.add_parser("runtime", help="manage the pinned WASI runtime codecs run in")
+    runtime.add_argument("action", choices=["fetch", "path"])
     return parser
+
+
+def _runtime(args: argparse.Namespace) -> int:
+    from ace.sandbox.runtime import RuntimeMissing, fetch, runtime_path
+
+    if args.action == "fetch":
+        print(fetch())
+        return 0
+    try:
+        print(runtime_path())
+    except RuntimeMissing as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
 
 
 def _matched(args: argparse.Namespace) -> int:
@@ -173,5 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run(args)
     if args.command == "matched":
         return _matched(args)
+    if args.command == "runtime":
+        return _runtime(args)
     build_parser().print_help()
     return 0

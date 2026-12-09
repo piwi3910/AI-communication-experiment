@@ -9,12 +9,14 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY alembic.ini ./
 RUN uv sync --frozen --no-dev
+# The pinned CPython-for-WASI runtime that agent codecs run in, verified by hash.
+RUN ACE_RUNTIME_DIR=/app/runtime .venv/bin/ace runtime fetch
 
 FROM python:3.13-slim
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin ace
 WORKDIR /app
 COPY --from=build /app /app
-ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 ACE_RUNTIME_DIR=/app/runtime
 USER 10001
 EXPOSE 8000
 CMD ["uvicorn", "ace.web:app", "--host", "0.0.0.0", "--port", "8000"]
