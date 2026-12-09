@@ -14,7 +14,7 @@ from alembic.script import ScriptDirectory
 from fastapi import FastAPI, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine
 
 from ace import __version__, dashboard
 from ace.api import router as api_router
@@ -53,7 +53,9 @@ def migration_state(engine: Engine) -> MigrationState:
 
 @lru_cache(maxsize=1)
 def _engine() -> Engine:
-    return create_engine(database_url(), pool_pre_ping=True)
+    from ace.db import shared_engine
+
+    return shared_engine(database_url())
 
 
 def check_database() -> MigrationState:

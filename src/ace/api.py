@@ -23,12 +23,12 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import Engine, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from ace import analysis
 from ace.config import ConfigError, parse_config
-from ace.db import database_url, evaluator_database_url
+from ace.db import database_url, evaluator_database_url, shared_engine
 from ace.db import models as m
 from ace.registry import Registry
 from ace.store import ArtifactError, DbStore
@@ -79,13 +79,13 @@ Agent = Depends(require("agent"))
 
 @lru_cache(maxsize=1)
 def owner_engine() -> Engine:
-    return create_engine(database_url(), pool_pre_ping=True)
+    return shared_engine(database_url())
 
 
 @lru_cache(maxsize=1)
 def evaluator_engine() -> Engine | None:
     url = evaluator_database_url()
-    return create_engine(url, pool_pre_ping=True) if url else None
+    return shared_engine(url) if url else None
 
 
 @lru_cache(maxsize=1)
@@ -95,7 +95,7 @@ def agent_engine() -> Engine | None:
     from ace.db import agent_database_url
 
     url = agent_database_url()
-    return create_engine(url, pool_pre_ping=True) if url else None
+    return shared_engine(url) if url else None
 
 
 def session() -> Session:
