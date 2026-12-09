@@ -21,7 +21,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.drop_constraint("ck_messages_wire_includes_payload", "messages", type_="check")
+    op.drop_constraint(op.f("ck_messages_wire_includes_payload"), "messages", type_="check")
     op.add_column(
         "messages",
         sa.Column("framing_bytes", sa.Integer(), server_default=sa.text("0"), nullable=False),
@@ -41,8 +41,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_constraint("ck_messages_outcome_known", "messages", type_="check")
-    op.drop_constraint("ck_messages_wire_includes_framing", "messages", type_="check")
+    op.drop_constraint(op.f("ck_messages_outcome_known"), "messages", type_="check")
+    op.drop_constraint(op.f("ck_messages_wire_includes_framing"), "messages", type_="check")
     op.drop_column("messages", "outcome")
     op.drop_column("messages", "codec")
     op.drop_column("messages", "framing_bytes")
