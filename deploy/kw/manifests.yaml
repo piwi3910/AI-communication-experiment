@@ -49,7 +49,8 @@ spec:
             limits: { memory: 512Mi }
 ---
 # Executes launched runs (ace.launch) from the queue in PostgreSQL. One run at a
-# time; scale replicas for more. A run whose worker dies is requeued by another.
+# time; replicas share one model gateway, so episodes slow as more run. A run whose
+# worker dies is requeued by another and resumes.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,7 +58,7 @@ metadata:
   namespace: ace
   labels: { app.kubernetes.io/name: ace-worker }
 spec:
-  replicas: 2
+  replicas: 4
   selector:
     matchLabels: { app.kubernetes.io/name: ace-worker }
   template:
