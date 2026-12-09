@@ -1,0 +1,28 @@
+# Baseline arms (control, A, B, C) with Qwen3.6 through the fastllm gateway.
+# The key is read from FASTLLM_API_KEY; it is never written here.
+name: baseline-qwen36
+seeds: [1, 2, 3]
+models:
+  qwen:
+    kind: openai
+    base_url: http://192.168.10.125/v1
+    model: qwen3-6-35b-a3b
+    api_key_env: FASTLLM_API_KEY
+    temperature: 0.0
+    max_tokens: 2048
+roles:
+  sender: qwen
+  receiver: qwen
+task:
+  family: referential
+  train: 50
+  validation: 50
+  test: 100
+arms: [control, A, B, C]
+budgets:
+  tokens: 2000000
+  wall_clock_seconds: 7200
+  storage_bytes: 1000000000
+  compute_seconds: 7200
+promotion:
+  accuracy_tolerance: 0.01

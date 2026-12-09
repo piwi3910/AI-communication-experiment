@@ -1,0 +1,21 @@
+# One referential-game episode with the deterministic mock model. Needs no network.
+name: mock-episode
+seeds: [1]
+models:
+  mock:
+    kind: mock
+    model: mock-v1
+roles:
+  sender: mock
+  receiver: mock
+task:
+  family: referential
+  train: 1
+  validation: 1
+  test: 1
+arms: [A]
+budgets:
+  tokens: 10000
+  wall_clock_seconds: 60
+  storage_bytes: 10000000
+  compute_seconds: 60
