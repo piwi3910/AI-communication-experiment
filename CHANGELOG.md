@@ -44,3 +44,4 @@ All notable changes to this project are recorded here.
 - Manual promotion approval: experiments with `promotion.manual_approval` hold candidates for an operator. The dashboard's Approvals page and `GET /api/approvals` / `POST /api/evaluations/{id}/decision` record the decision, which the evaluator applies transactionally.
 - Variants: `limit` also caps replaying variants (probes, observer, transfer) to the first N tasks of their base run.
 - Reports count the one-time evolution cost: per evolving arm, the evolution's tokens, trial bytes and wall clock (summed over populations) and the break-even number of episodes against the reference arm. `/comparison` gains `evolution`.
+- Fix: workers no longer leak database connections. Every evolution and competition created engines that were never disposed, until the shared PostgreSQL refused connections. Long-lived processes now share one small pool per URL (`ace.db.shared_engine`).

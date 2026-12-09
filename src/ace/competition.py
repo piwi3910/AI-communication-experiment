@@ -24,13 +24,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from ace.codecs.runner import CodecRunner
 from ace.codecs.session import Protocol
 from ace.config import ExperimentConfig
 from ace.db import models as m
+from ace.db import shared_engine
 from ace.store import ArtifactStore
 
 
@@ -93,8 +94,8 @@ def compete(
             for r in reports
         ],
         run_id=run_id,
-        owner=sessionmaker(create_engine(owner_url)),
-        evaluator=sessionmaker(create_engine(evaluator_url)),
+        owner=sessionmaker(shared_engine(owner_url)),
+        evaluator=sessionmaker(shared_engine(evaluator_url)),
         store=store,
         runner=runner,
         migration=migration,

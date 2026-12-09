@@ -149,6 +149,6 @@ def default_store(local: Path) -> ArtifactStore:
     url = os.environ.get("ACE_DATABASE_URL")
     if not url:
         return FileStore(local)
-    from sqlalchemy import create_engine
+    from ace.db import shared_engine
 
-    return DbStore(create_engine(url))
+    return DbStore(shared_engine(url))

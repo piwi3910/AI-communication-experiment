@@ -348,13 +348,11 @@ def _worker(args: argparse.Namespace) -> int:
     import time
     from datetime import timedelta
 
-    from sqlalchemy import create_engine
-
-    from ace.db import database_url
+    from ace.db import database_url, shared_engine
     from ace.jobs import Worker, recover
     from ace.launch import execute
 
-    engine = create_engine(database_url(), pool_pre_ping=True)
+    engine = shared_engine(database_url())
     worker = Worker(engine, execute)
     print(f"worker {worker.worker_id} started", flush=True)
     stop = threading.Event()

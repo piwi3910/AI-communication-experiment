@@ -135,19 +135,14 @@ async def execute(
     config = parse_config(experiment.config)
     store = store or DbStore(engine)
     evaluator_url = evaluator_database_url()
-    owned = evaluator is None
     if evaluator is None:
         if evaluator_url is None:
             raise RuntimeError("a launched run needs ACE_EVALUATOR_DATABASE_URL to score episodes")
-        from sqlalchemy import create_engine
+        from ace.db import shared_engine
 
-        evaluator = create_engine(evaluator_url)
+        evaluator = shared_engine(evaluator_url)
     if plan.get("variant") == "observer":
-        try:
-            await _observe(run, token, plan, config, experiment, store, evaluator)
-        finally:
-            if owned:
-                evaluator.dispose()
+        await _observe(run, token, plan, config, experiment, store, evaluator)
         return
     protocols: dict[Arm, Any] = {}
     probe = Probe(plan["probe"]["kind"], plan["probe"]["rate"]) if plan.get("probe") else None
@@ -324,23 +319,19 @@ async def execute(
                 )
                 s.commit()
 
-            try:
-                result = await run_matched(
-                    [entry],
-                    store=store,
-                    memory=FileMemoryStore(Path(tmp) / "memory"),
-                    split=split,
-                    on_episode=record,
-                    experiment_id=str(run.experiment_id),
-                    seeds=[run.seed],
-                    checkpoint=token.check,
-                    tasks=split_tasks,
-                    probe=probe,
-                    mismatch=mismatch,
-                )
-            finally:
-                if owned:
-                    evaluator.dispose()
+            result = await run_matched(
+                [entry],
+                store=store,
+                memory=FileMemoryStore(Path(tmp) / "memory"),
+                split=split,
+                on_episode=record,
+                experiment_id=str(run.experiment_id),
+                seeds=[run.seed],
+                checkpoint=token.check,
+                tasks=split_tasks,
+                probe=probe,
+                mismatch=mismatch,
+            )
             if result.budget and result.budget.get("stop_reason"):
                 log_event(s, run.id, "finished", {"budget": result.budget})
                 s.commit()

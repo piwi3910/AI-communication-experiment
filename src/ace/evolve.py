@@ -17,7 +17,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from ace.agents.evolvers import LLMPeer, LLMProposer, Review
@@ -27,6 +26,7 @@ from ace.codecs.runner import CodecRunner
 from ace.codecs.session import Protocol
 from ace.config import Arm, ExperimentConfig
 from ace.db import models as m
+from ace.db import shared_engine
 from ace.episode import PAYLOAD_KEY
 from ace.evolution import CodecTrials, Participant, run_evolution
 from ace.mcp.tools import AgentContext, AgentTools
@@ -61,9 +61,9 @@ def evolve_arm(
 ) -> dict[str, Any]:
     """Evolve one arm's protocol. Creates its own experiment and run unless given
     those of a launched run (``ace.launch``), whose generations then show live."""
-    owner = sessionmaker(create_engine(owner_url))
-    evaluator = sessionmaker(create_engine(evaluator_url))
-    agent_sessions = sessionmaker(create_engine(agent_url))
+    owner = sessionmaker(shared_engine(owner_url))
+    evaluator = sessionmaker(shared_engine(evaluator_url))
+    agent_sessions = sessionmaker(shared_engine(agent_url))
     splits = build_splits(plan_for(config.task))
     seed = config.seeds[0] if seed is None else seed
     ids: dict[str, list[uuid.UUID]] = {"train": [], "validation": []}
