@@ -121,4 +121,5 @@ def downgrade() -> None:
     op.add_column("episodes", sa.Column("success", sa.Boolean(), nullable=True))
     op.drop_column("episodes", "action")
     op.drop_table("scores")
+    op.execute("DROP TRIGGER evaluations_only_evaluator ON evaluations")
     op.execute("DROP FUNCTION only_evaluator_writes()")
