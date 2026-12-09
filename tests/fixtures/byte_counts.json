@@ -1,0 +1,93 @@
+{
+  "_comment": "Byte counts every baseline framing and codec must keep. Regenerate only on purpose, with a research-log note.",
+  "envelope_v1": {
+    "referential": {
+      "text": "the red circle medium striped",
+      "raw": 29,
+      "framing": 25,
+      "wire": 54
+    },
+    "record": {
+      "text": "tracking=\"JP4XUKAH5K\"; origin=\"BRU\"; destination=\"JFK\"; weight_kg=7635; pieces=363; priority=\"economy\"; hazardous=true; insured=true",
+      "raw": 132,
+      "framing": 33,
+      "wire": 165
+    },
+    "unicode": {
+      "text": "größer → 🐍",
+      "raw": 17,
+      "framing": 44,
+      "wire": 61
+    }
+  },
+  "fixed_codecs": {
+    "referential_target": {
+      "payload": {
+        "color": "red",
+        "shape": "circle",
+        "size": "medium",
+        "texture": "striped"
+      },
+      "json": {
+        "framing": 4,
+        "wire": 72
+      },
+      "json+zstd": {
+        "framing": 4,
+        "wire": 69
+      },
+      "msgpack": {
+        "framing": 4,
+        "wire": 56
+      },
+      "msgpack+zstd": {
+        "framing": 4,
+        "wire": 65
+      },
+      "cbor": {
+        "framing": 4,
+        "wire": 56
+      },
+      "cbor+zstd": {
+        "framing": 4,
+        "wire": 62
+      }
+    },
+    "record": {
+      "payload": {
+        "tracking": "JP4XUKAH5K",
+        "origin": "BRU",
+        "destination": "JFK",
+        "weight_kg": 7635,
+        "pieces": 363,
+        "priority": "economy",
+        "hazardous": true,
+        "insured": true
+      },
+      "json": {
+        "framing": 5,
+        "wire": 148
+      },
+      "json+zstd": {
+        "framing": 4,
+        "wire": 130
+      },
+      "msgpack": {
+        "framing": 4,
+        "wire": 112
+      },
+      "msgpack+zstd": {
+        "framing": 4,
+        "wire": 121
+      },
+      "cbor": {
+        "framing": 4,
+        "wire": 112
+      },
+      "cbor+zstd": {
+        "framing": 4,
+        "wire": 115
+      }
+    }
+  }
+}
