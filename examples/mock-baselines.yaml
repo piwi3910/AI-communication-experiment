@@ -1,0 +1,23 @@
+# Every baseline arm on the same referential tasks with the deterministic mock model.
+# Results are synthetic: they show the pipeline works, not how a model communicates.
+name: mock-baselines
+seeds: [1, 2]
+models:
+  mock:
+    kind: mock
+    model: mock-v1
+roles:
+  sender: mock
+  receiver: mock
+task:
+  family: referential
+  train: 20
+  validation: 10
+  test: 10
+  split_seed: 1
+arms: [control, A, B, C]
+budgets:
+  tokens: 10000
+  wall_clock_seconds: 60
+  storage_bytes: 10000000
+  compute_seconds: 60

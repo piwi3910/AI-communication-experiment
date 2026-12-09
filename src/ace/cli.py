@@ -8,6 +8,7 @@ import sys
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from ace import __version__
 from ace.config import Arm, ConfigError, load_config
@@ -30,7 +31,90 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not record to PostgreSQL even when ACE_DATABASE_URL is set",
     )
+    matched = sub.add_parser(
+        "matched", help="run every configured arm on identical tasks and seeds, paired"
+    )
+    matched.add_argument("config", type=Path, help="experiment config (YAML)")
+    matched.add_argument("--split", default="validation", choices=["train", "validation"])
+    matched.add_argument("--limit", type=int, help="run only the first N tasks of the split")
+    matched.add_argument("--out", type=Path, default=Path(".ace"))
+    matched.add_argument("--no-db", action="store_true", help="do not record to PostgreSQL")
     return parser
+
+
+def _matched(args: argparse.Namespace) -> int:
+    from ace.agents import FileMemoryStore
+    from ace.episode import EpisodeResult
+    from ace.matched import ArmEntry, MismatchError, entries_for, run_matched
+    from ace.store import FileStore
+    from ace.tasks.splits import SplitTask
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as e:
+        print(e, file=sys.stderr)
+        return 2
+    store = FileStore(args.out / "artifacts")
+    done: list[tuple[ArmEntry, SplitTask, EpisodeResult]] = []
+    matched_id = uuid.uuid4().hex[:12]
+    try:
+        result = asyncio.run(
+            run_matched(
+                entries_for(config),
+                store=store,
+                memory=FileMemoryStore(args.out / "memory"),
+                split=args.split,
+                limit=args.limit,
+                on_episode=lambda e, t, r: done.append((e, t, r)),
+                experiment_id=matched_id,
+            )
+        )
+    except MismatchError as e:
+        print(f"not a matched run: {e}", file=sys.stderr)
+        return 2
+    out = args.out / "matched" / matched_id
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "outcomes.jsonl").open("w") as f:
+        for o in result.outcomes:
+            f.write(json.dumps(o.__dict__) + "\n")
+    report = {
+        "config_hash": config.config_hash(),
+        "split": result.split,
+        "synthetic": any(m.kind == "mock" for m in config.models.values()),
+        "arms": result.report(),
+    }
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    recorded: dict[str, str | None] = {"local": str(out), "database": None}
+    if os.environ.get("ACE_DATABASE_URL") and not args.no_db:
+        recorded |= _record_matched(config, store, done)
+    print(json.dumps(report | {"recorded": recorded}, indent=2))
+    return 0
+
+
+def _record_matched(config: Any, store: Any, done: list[Any]) -> dict[str, str | None]:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from ace.db import database_url, evaluator_database_url
+    from ace.evaluator.service import score_episode
+    from ace.recording import Recorder
+
+    engine = create_engine(database_url())
+    with Session(engine) as session, session.begin():
+        recorder = Recorder(session, config, store)
+        for entry, split_task, r in done:
+            recorder.episode(r, split=split_task.split, config=entry.config, label=entry.label)
+        experiment = str(recorder.experiment_id)
+    engine.dispose()
+    score = "unscored: ACE_EVALUATOR_DATABASE_URL is not set"
+    if url := evaluator_database_url():
+        evaluator = create_engine(url)
+        with Session(evaluator) as session, session.begin():
+            for _, _, r in done:
+                score_episode(session, uuid.UUID(r.episode_id))
+        evaluator.dispose()
+        score = f"{len(done)} episodes scored by the evaluator"
+    return {"database": f"experiment {experiment}", "score": score}
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -87,5 +171,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "run":
         return _run(args)
+    if args.command == "matched":
+        return _matched(args)
     build_parser().print_help()
     return 0

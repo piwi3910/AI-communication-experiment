@@ -116,3 +116,39 @@ async def test_every_baseline_arm_persists(
             text("select value from metrics where name = 'rejected_sends'")
         ).scalar_one()
         assert rejected == len(result.rejected)
+
+
+async def test_a_matched_run_records_one_experiment_with_shared_tasks(
+    scratch_schema: tuple[Connection, str], tmp_path: Path
+) -> None:
+    from ace.matched import entries_for, run_matched
+    from ace.recording import Recorder
+
+    conn, schema = scratch_schema
+    command.upgrade(_alembic(conn, schema), "head")
+    conn.execute(text(f'SET search_path TO "{schema}"'))
+    config = load_config(MOCK.parent / "mock-baselines.yaml")
+    store = FileStore(tmp_path / "a")
+    done = []
+    entries = entries_for(config)
+    await run_matched(
+        entries,
+        store=store,
+        memory=FileMemoryStore(tmp_path / "m"),
+        limit=3,
+        on_episode=lambda e, t, r: done.append((e, t, r)),
+    )
+    with Session(bind=conn) as session:
+        recorder = Recorder(session, config, store)
+        for e, t, r in done:
+            recorder.episode(r, split=t.split, config=e.config, label=e.label)
+        session.flush()
+        one = lambda q: conn.execute(text(q)).scalar_one()  # noqa: E731
+        assert one("select count(*) from experiments") == 1
+        assert one("select count(*) from runs") == len(entries) * len(config.seeds)
+        assert one("select count(*) from tasks") == 3
+        assert one("select count(*) from task_answers") == 3
+        assert one("select count(distinct split) from tasks") == 1
+        assert one("select count(*) from episodes") == len(done)
+        # each C variant's run is stamped with its own config hash
+        assert one("select count(distinct config_hash) from runs where arm = 'C'") == 2

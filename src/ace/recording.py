@@ -117,43 +117,108 @@ def _metric(
     )
 
 
+class Recorder:
+    """Writes episodes of one experiment: the experiment once, one run per (arm, seed)
+    with its population and agents, and each task (with its separately stored answer)
+    once, shared by every arm that runs it. Rows are flushed level by level: no ORM
+    relationships are declared, so the unit of work cannot order inserts itself."""
+
+    def __init__(self, session: Session, config: ExperimentConfig, store: ArtifactStore) -> None:
+        self.session = session
+        self.config = config
+        self.store = store
+        self._experiment: m.Experiment | None = None
+        self._runs: dict[tuple[str, int], tuple[uuid.UUID, dict[str, m.Agent]]] = {}
+        self._tasks: dict[str, uuid.UUID] = {}
+
+    @property
+    def experiment_id(self) -> uuid.UUID:
+        if self._experiment is None:
+            experiment = new_experiment(self.config)
+            experiment.id = uuid.uuid4()
+            self.session.add(experiment)
+            self.session.flush()
+            self._experiment = experiment
+        return self._experiment.id
+
+    def _run(
+        self,
+        result: EpisodeResult,
+        run_id: uuid.UUID | None,
+        config: ExperimentConfig,
+        label: str,
+    ) -> tuple[uuid.UUID, dict[str, m.Agent]]:
+        key = (label, result.seed)
+        if key not in self._runs:
+            experiment_id = self.experiment_id
+            assert self._experiment is not None
+            run = new_run(self._experiment, config, result.arm, result.seed)
+            run.id = run_id or uuid.uuid4()
+            run.idempotency_key = f"{experiment_id}:{label}:{result.seed}"
+            run.status = "succeeded"
+            self.session.add(run)
+            population = m.Population(id=uuid.uuid4(), experiment_id=experiment_id, name="default")
+            self.session.add(population)
+            self.session.flush()
+            agents = {
+                role: m.Agent(id=uuid.uuid4(), population_id=population.id, role=role, model=model)
+                for role, model in result.agent_models.items()
+            }
+            self.session.add_all(agents.values())
+            self.session.flush()
+            self._runs[key] = (run.id, agents)
+        return self._runs[key]
+
+    def _task(self, result: EpisodeResult, split: str) -> uuid.UUID:
+        if result.task.id not in self._tasks:
+            task = m.Task(
+                id=uuid.uuid4(),
+                family=result.task.family,
+                generator_version=result.task.generator_version,
+                seed=result.task.seed,
+                split=split,
+                sender_view=result.task.sender_view,
+                receiver_view=result.task.receiver_view,
+            )
+            self.session.add(task)
+            self.session.flush()
+            self.session.add(m.TaskAnswer(task_id=task.id, answer=result.task.answer))
+            self._tasks[result.task.id] = task.id
+        return self._tasks[result.task.id]
+
+    def episode(
+        self,
+        result: EpisodeResult,
+        *,
+        split: str = "train",
+        run_id: uuid.UUID | None = None,
+        config: ExperimentConfig | None = None,
+        label: str | None = None,
+    ) -> uuid.UUID:
+        """Write one episode; returns the run it belongs to. ``config`` and ``label``
+        name an arm variant (e.g. arm C with another codec) that gets its own run,
+        stamped with the variant's config hash."""
+        run_id, agents = self._run(result, run_id, config or self.config, label or str(result.arm))
+        task_id = self._task(result, split)
+        _write_episode(self.session, self.store, result, run_id, task_id, agents)
+        return run_id
+
+
 def persist(
     session: Session, config: ExperimentConfig, result: EpisodeResult, store: ArtifactStore
 ) -> None:
-    """Write the whole episode in the caller's transaction."""
-    experiment = new_experiment(config)
-    experiment.id = uuid.uuid4()
-    session.add(experiment)
-    # No ORM relationships are declared, so the unit of work cannot order inserts
-    # across tables: flush each level before the rows that reference it.
-    session.flush()
-    run_id = uuid.UUID(result.run_id)
-    run = new_run(experiment, config, result.arm, result.seed)
-    run.id = run_id
-    run.idempotency_key = f"cli:{result.run_id}"
-    run.status = "succeeded"
-    session.add(run)
-    population = m.Population(id=uuid.uuid4(), experiment_id=experiment.id, name="default")
-    session.add(population)
-    session.flush()
-    agents = {
-        role: m.Agent(id=uuid.uuid4(), population_id=population.id, role=role, model=model)
-        for role, model in result.agent_models.items()
-    }
-    session.add_all(agents.values())
-    task = m.Task(
-        id=uuid.uuid4(),
-        family=result.task.family,
-        generator_version=result.task.generator_version,
-        seed=result.seed,
-        split="train",
-        sender_view=result.task.sender_view,
-        receiver_view=result.task.receiver_view,
-    )
-    session.add(task)
-    session.flush()
-    session.add(m.TaskAnswer(task_id=task.id, answer=result.task.answer))
+    """Write a single episode as its own experiment and run, in the caller's transaction."""
+    Recorder(session, config, store).episode(result, run_id=uuid.UUID(result.run_id))
 
+
+def _write_episode(
+    session: Session,
+    store: ArtifactStore,
+    result: EpisodeResult,
+    run_id: uuid.UUID,
+    task_id: uuid.UUID,
+    agents: dict[str, m.Agent],
+) -> None:
     _artifact(session, store, result.trace_hash, "application/json")
     for s in result.messages:
         media = "text/plain; charset=utf-8" if s.codec == "text" else "application/x-ace-frame"
@@ -164,7 +229,7 @@ def persist(
         m.Episode(
             id=episode_id,
             run_id=run_id,
-            task_id=task.id,
+            task_id=task_id,
             action=result.action,
             trace_artifact_hash=result.trace_hash,
         )
