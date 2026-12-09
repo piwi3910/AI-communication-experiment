@@ -13,6 +13,7 @@ from sqlalchemy import Engine, create_engine, event, select, text
 from sqlalchemy.orm import Session
 
 from ace import api, jobs, web
+from ace.codecs import reference_codec
 from ace.db import models as m
 from ace.launch import execute
 from ace.registry import Registry
@@ -22,8 +23,8 @@ from .conftest import URL
 
 pytestmark = pytest.mark.integration
 CONFIG = Path(__file__).parent.parent.parent / "examples" / "mock-baselines.yaml"
-SCHEMA = {"family": "record", "payload": "record"}
-SOURCE = "def encode(payload):\n    return b''\n\ndef decode(data):\n    return {}\n"
+SCHEMA = {"payload": "object"}
+SOURCE = Path(reference_codec.__file__).read_text()
 
 
 def _scoped(schema: str, role: str) -> Engine:
@@ -96,6 +97,7 @@ def _lineage(engine: Engine, evaluator: Engine) -> tuple[uuid.UUID, dict[str, uu
         p = m.Population(id=uuid.uuid4(), experiment_id=e.id, name="E/seed-1")
         s.add(p)
         s.flush()
+        population_id = p.id
         reg = Registry(s, DbStore(engine))
         root = reg.propose(p.id, SOURCE, SCHEMA, rationale="root")
         bad = reg.propose(
@@ -114,11 +116,17 @@ def _lineage(engine: Engine, evaluator: Engine) -> tuple[uuid.UUID, dict[str, uu
             text("update protocol_versions set status = 'quarantined' where id = :i"),
             {"i": quarantined.version_id},
         )
-        return p.id, {
+        ids = {
             "root": root.version_id,
             "rejected": bad.version_id,
             "quarantined": quarantined.version_id,
         }
+    with Session(evaluator) as s, s.begin():  # only the evaluator may promote
+        s.execute(
+            text("update protocol_versions set status = 'active' where id = :i"),
+            {"i": ids["root"]},
+        )
+    return population_id, ids
 
 
 def test_the_lineage_graph_shows_each_status_and_escapes_agent_text(
@@ -147,11 +155,12 @@ def test_agent_views_never_fetch_private_evaluation_data(
         s.add(p)
         s.flush()
         v = Registry(s, DbStore(migrated_engine)).propose(p.id, SOURCE, SCHEMA, rationale="r")
+        population_id = p.id
     statements: list[str] = []
     event.listen(agent, "before_cursor_execute", lambda *a: statements.append(a[2].lower()))
     r = client.get(
         f"/api/agent/protocols/{v.version_hash}",
-        params={"population_id": str(p.id)},
+        params={"population_id": str(population_id)},
         headers={"Authorization": "Bearer agt"},
     )
     assert r.status_code == 200, r.text
