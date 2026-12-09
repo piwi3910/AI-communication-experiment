@@ -67,40 +67,70 @@ def compete(
     from ace.evolve import evolve_arm
 
     settings = config.arm_settings.G or ArmGSettings()
-    populations, migration = settings.populations, settings.migration
-    reports = []
-    for i in range(1, populations + 1):
-        reports.append(
-            evolve_arm(
-                config,
-                "E",
-                owner_url=owner_url,
-                evaluator_url=evaluator_url,
-                agent_url=agent_url,
-                store=store,
-                runner=runner,
-                out=out / f"p{i}",
-                experiment_id=experiment_id,
-                run_id=run_id,
-                checkpoint=checkpoint,
-                seed=seed,
-                population_name=f"G/p{i}/seed-{seed}",
+    owner = sessionmaker(shared_engine(owner_url))
+    chosen: list[tuple[uuid.UUID, list[uuid.UUID]]] = []
+    tokens: dict[str, Any] = {}
+    kept: list[str] = []
+    for i in range(1, settings.populations + 1):
+        name = f"G/p{i}/seed-{seed}"
+        with owner() as s:
+            existing = s.scalar(
+                select(m.Population.id).where(
+                    m.Population.experiment_id == experiment_id, m.Population.name == name
+                )
             )
+            if existing is not None:  # a resumed run: this population already evolved
+                chosen.append((existing, validation_ids(s, existing)))
+                kept.append(name)
+                continue
+        r = evolve_arm(
+            config,
+            "E",
+            owner_url=owner_url,
+            evaluator_url=evaluator_url,
+            agent_url=agent_url,
+            store=store,
+            runner=runner,
+            out=out / f"p{i}",
+            experiment_id=experiment_id,
+            run_id=run_id,
+            checkpoint=checkpoint,
+            seed=seed,
+            population_name=name,
         )
-    return settle(
-        config,
-        [
+        chosen.append(
             (uuid.UUID(r["population_id"]), [uuid.UUID(x) for x in r["validation_task_ids"]])
-            for r in reports
-        ],
+        )
+        tokens[r["population_id"]] = r["tokens"]
+    # a population that never reached an evaluation has no recorded validation
+    # tasks; it is validated on the same generated split as the others
+    fallback = next((ids for _, ids in chosen if ids), [])
+    chosen = [(pid, ids or fallback) for pid, ids in chosen]
+    outcome = settle(
+        config,
+        chosen,
         run_id=run_id,
-        owner=sessionmaker(shared_engine(owner_url)),
+        owner=owner,
         evaluator=sessionmaker(shared_engine(evaluator_url)),
         store=store,
         runner=runner,
-        migration=migration,
-        tokens={r["population_id"]: r["tokens"] for r in reports},
+        migration=settings.migration,
+        tokens=tokens,
     )
+    return {**outcome, "kept_after_interruption": kept}
+
+
+def validation_ids(s: Any, population_id: uuid.UUID) -> list[uuid.UUID]:
+    """The validation tasks the evaluator used for a population, from the outcomes
+    its evaluations recorded (for a population evolved before an interruption)."""
+    ev = s.scalars(
+        select(m.Evaluation)
+        .join(m.ProtocolVersion, m.ProtocolVersion.id == m.Evaluation.protocol_version_id)
+        .where(m.ProtocolVersion.population_id == population_id)
+        .order_by(m.Evaluation.created_at.desc())
+    ).first()
+    outcomes = ((ev.details if ev else {}).get("outcomes") or {}).get("candidate") or []
+    return [uuid.UUID(o["task_id"]) for o in outcomes]
 
 
 def settle(
