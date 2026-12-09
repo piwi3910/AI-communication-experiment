@@ -32,6 +32,7 @@ from ace.config import Arm, ExperimentConfig, parse_config
 from ace.db import models as m
 from ace.jobs import Cancelled, CancelToken, log_event
 from ace.matched import ArmEntry, entries_for, run_matched, tasks_for
+from ace.probes import Probe
 
 Split = Literal["train", "validation"]
 
@@ -140,8 +141,60 @@ async def execute(
 
         evaluator = create_engine(evaluator_url)
     protocols: dict[Arm, Any] = {}
-    with tempfile.TemporaryDirectory() as tmp:
+    probe = Probe(plan["probe"]["kind"], plan["probe"]["rate"]) if plan.get("probe") else None
+    mismatch = None
+    variant = plan.get("variant")
+    split_tasks = None
+    if variant is not None:
+        base_run = uuid.UUID(plan["base_run"])
         if Arm(run.arm) in (Arm.E, Arm.F):
+            with Session(engine) as s:
+                active, older = _evolved(s, store, run.experiment_id, run.arm, run.seed)
+            protocols = {Arm(run.arm): active}
+            mismatch = older
+        if split == "test":
+            from ace.evaluator.final_test import open_final_test
+            from ace.tasks.splits import build_splits, plan_for
+
+            with Session(engine) as s:  # refuses unless the base run is frozen
+                split_tasks = open_final_test(s, build_splits(plan_for(config.task)), base_run)
+    # Resume: a run whose worker died is requeued; it skips the tasks it recorded.
+    with Session(engine) as s:
+        recorded = set(s.scalars(select(m.Episode.task_id).where(m.Episode.run_id == run.id)))
+        evolved_before = (
+            variant is None
+            and Arm(run.arm) in (Arm.E, Arm.F)
+            and s.scalar(
+                select(m.Population.id).where(
+                    m.Population.experiment_id == run.experiment_id,
+                    m.Population.name == f"{run.arm}/seed-{run.seed}/evolution",
+                )
+            )
+            is not None
+        )
+        if recorded or evolved_before:
+            log_event(
+                s,
+                run.id,
+                "resumed",
+                {
+                    "attempt": run.attempts,
+                    "episodes_kept": len(recorded),
+                    "evolved": evolved_before,
+                },
+            )
+            s.commit()
+    if split_tasks is None:
+        split_tasks = tasks_for(config, split)
+    split_tasks = [
+        st for st in split_tasks[: plan["limit"]] if tasks.get(st.task.id) not in recorded
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        if evolved_before:  # evolution is not repeated: keep what it promoted
+            with Session(engine) as s:
+                active, _ = _evolved(s, store, run.experiment_id, run.arm, run.seed)
+            protocols = {Arm(run.arm): active}
+        elif variant is None and Arm(run.arm) in (Arm.E, Arm.F):
             from ace.codecs.runner import CodecRunner
             from ace.evolve import evolve_arm, protocols_from
 
@@ -182,6 +235,7 @@ async def execute(
                 label=label,
                 seed=run.seed,
                 tasks=tasks,
+                population=f"{label}@{variant}/seed-{run.seed}" if variant else None,
             )
             done = 0
             started = time.monotonic()
@@ -198,7 +252,7 @@ async def execute(
                     run.id,
                     "episode",
                     {
-                        "done": done,
+                        "done": done + len(recorded),
                         "total": len(tasks),
                         "episode_id": r.episode_id,
                         "seconds": round(time.monotonic() - started, 3),
@@ -212,11 +266,13 @@ async def execute(
                     store=store,
                     memory=FileMemoryStore(Path(tmp) / "memory"),
                     split=split,
-                    limit=plan["limit"],
                     on_episode=record,
                     experiment_id=str(run.experiment_id),
                     seeds=[run.seed],
                     checkpoint=token.check,
+                    tasks=split_tasks,
+                    probe=probe,
+                    mismatch=mismatch,
                 )
             finally:
                 if owned:
@@ -224,6 +280,131 @@ async def execute(
             if result.budget and result.budget.get("stop_reason"):
                 log_event(s, run.id, "finished", {"budget": result.budget})
                 s.commit()
+
+
+def _evolved(
+    s: Session, store: Any, experiment_id: uuid.UUID, arm: str, seed: int
+) -> tuple[Any, Any]:
+    """The protocol arm E or F evolved for this seed in this experiment (the
+    reference codec if nothing was promoted), and the version before it (its parent,
+    or the reference codec): what a lagging receiver would run."""
+    from ace.codecs.session import Protocol
+    from ace.evolve import REFERENCE
+    from ace.registry import Registry, version_hash
+
+    reference = Protocol(version_hash(REFERENCE, {}, None), REFERENCE)
+    population = s.scalar(
+        select(m.Population.id).where(
+            m.Population.experiment_id == experiment_id,
+            m.Population.name == f"{arm}/seed-{seed}/evolution",
+        )
+    )
+    if population is None:
+        return reference, reference
+    reg = Registry(s, store)
+    active = reg.active(population)
+    if active is None:
+        return reference, reference
+    v = s.get_one(m.ProtocolVersion, active)
+    current = Protocol(v.version_hash, reg.source(active))
+    if v.parent_id is None:
+        return current, reference
+    parent = s.get_one(m.ProtocolVersion, v.parent_id)
+    return current, Protocol(parent.version_hash, reg.source(parent.id))
+
+
+def launch_variants(
+    engine: Engine,
+    experiment_id: uuid.UUID,
+    *,
+    labels: Sequence[str] | None = None,
+    probes: Sequence[Probe] = (),
+    final_test: bool = False,
+    limit: int | None = None,
+) -> list[uuid.UUID]:
+    """Queue variants of an experiment's finished runs, one per base run:
+
+    - a **probe** (``ace.probes``) replays the base run's arm on the same validation
+      tasks with the channel or receiver altered, so each probed episode pairs with
+      its clean twin;
+    - the **final test** freezes the base run (its protocol can no longer change)
+      and plays the sealed test split once, which the evaluator opens only for a
+      frozen run. For referential tasks it holds held-out attribute combinations.
+
+    Arms E and F reuse the protocol their base run evolved; nothing evolves here."""
+    from ace.evaluator.final_test import freeze_run, open_final_test
+    from ace.tasks.splits import build_splits, plan_for
+
+    created: list[uuid.UUID] = []
+    with Session(engine) as s, s.begin():
+        exp = s.get(m.Experiment, experiment_id)
+        if exp is None:
+            raise ValueError(f"no experiment {experiment_id}")
+        config = parse_config(exp.config)
+        bases = [
+            r
+            for r in s.scalars(select(m.Run).where(m.Run.experiment_id == experiment_id))
+            if r.plan and not r.plan.get("variant") and r.status == "succeeded"
+        ]
+        if labels:
+            bases = [r for r in bases if r.plan and r.plan["label"] in labels]
+        if not bases:
+            raise ValueError("no finished base runs to vary")
+        test_ids: dict[str, str] = {}
+        held_out: list[str] = []
+        if final_test:
+            for r in bases:
+                freeze_run(s, r.id)
+            s.flush()
+            for st in open_final_test(s, build_splits(plan_for(config.task)), bases[0].id)[:limit]:
+                t = st.task
+                row = m.Task(
+                    id=uuid.uuid4(),
+                    family=t.family,
+                    generator_version=t.generator_version,
+                    seed=t.seed,
+                    split="test",
+                    sender_view=t.sender_view,
+                    receiver_view=t.receiver_view,
+                )
+                s.add(row)
+                s.flush()
+                s.add(m.TaskAnswer(task_id=row.id, answer=t.answer))
+                test_ids[t.id] = str(row.id)
+                if st.held_out:
+                    held_out.append(str(row.id))
+        wanted: list[tuple[str, Probe | None]] = [(p.name, p) for p in probes]
+        if final_test:
+            wanted.append(("test", None))
+        for r in bases:
+            assert r.plan is not None
+            for name, probe in wanted:
+                if probe is not None and not probe.applies_to(Arm(r.arm)):
+                    continue
+                label = r.plan["label"]
+                run = m.Run(
+                    id=uuid.uuid4(),
+                    experiment_id=experiment_id,
+                    arm=r.arm,
+                    seed=r.seed,
+                    config_hash=r.config_hash,
+                    idempotency_key=f"{experiment_id}:{label}@{name}:{r.seed}",
+                    plan={
+                        "label": label,
+                        "variant": name,
+                        "base_run": str(r.id),
+                        "split": "test" if probe is None else r.plan["split"],
+                        "limit": limit if probe is None else r.plan["limit"],
+                        "tasks": test_ids if probe is None else r.plan["tasks"],
+                        "held_out": held_out if probe is None else [],
+                        "probe": probe.as_dict() if probe else None,
+                    },
+                )
+                s.add(run)
+                s.flush()
+                log_event(s, run.id, "submitted", {"label": label, "variant": name})
+                created.append(run.id)
+    return created
 
 
 def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -256,7 +437,11 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": str(r.id),
-                "label": r.plan["label"] if r.plan else r.arm,
+                "label": (
+                    r.plan["label"] + (f"@{r.plan['variant']}" if r.plan.get("variant") else "")
+                    if r.plan
+                    else r.arm
+                ),
                 "arm": r.arm,
                 "seed": r.seed,
                 "status": r.status,
@@ -271,4 +456,4 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["Cancelled", "execute", "labels_for", "launch", "progress"]
+__all__ = ["Cancelled", "execute", "labels_for", "launch", "launch_variants", "progress"]

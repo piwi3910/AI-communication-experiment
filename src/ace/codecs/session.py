@@ -14,6 +14,7 @@ that is what lets a stateful codec learn from earlier messages.
 import base64
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -56,6 +57,9 @@ class Delivery:
     """One-time bytes charged to this message: the session's initial state and
     dictionary on its first message, 0 afterwards."""
     fuel_used: int | None
+    error: str | None = None
+    """Set when a probed receiver could not decode (``ace.probes``); ``decoded`` is
+    then None."""
 
 
 class ProtocolSession:
@@ -67,9 +71,10 @@ class ProtocolSession:
         self._receiver_state: Any = None
         self._setup_bytes = 0
         self._started = False
+        self._mismatch_state: Any = None
 
-    def _one(self, op: dict[str, Any]) -> dict[str, Any]:
-        result = self.runner.call(self.protocol.source, [op])
+    def _one(self, op: dict[str, Any], source: str | None = None) -> dict[str, Any]:
+        result = self.runner.call(source or self.protocol.source, [op])
         if not result.ok:
             raise CodecFailure(result.error or "E_INTERNAL", result.message)
         (r,) = result.results
@@ -109,6 +114,52 @@ class ProtocolSession:
         wire, framing = frame(self.protocol.version_hash, body)
         charged = self._setup_bytes if self.messages == 0 else 0
         self.messages += 1
+        fuel = (enc.get("_fuel") or 0) + (dec.get("_fuel") or 0)
+        return Delivery(wire, framing, dec["payload"], charged, fuel)
+
+    def send_probed(
+        self,
+        payload: dict[str, Any],
+        *,
+        channel: Callable[[bytes], bytes] | None = None,
+        receiver: Protocol | None = None,
+    ) -> Delivery:
+        """``send`` through a probe (``ace.probes``): ``channel`` alters the body in
+        transit, ``receiver`` is the protocol version the receiver runs. Encoding
+        failures raise as in ``send``; a receiver that cannot decode yields a
+        ``Delivery`` with ``error`` set. States are not required to agree: a corrupted
+        message may desynchronize a stateful pair, and later messages measure that."""
+        self._start()
+        stateful = self.protocol.stateful
+        enc_op: dict[str, Any] = {"op": "encode", "payload": payload}
+        if stateful:
+            enc_op["state"] = self._sender_state
+        enc = self._one(enc_op)
+        if stateful:
+            self._sender_state = enc["state"]
+        body = base64.b64decode(enc["data"])
+        received = channel(body) if channel else body
+        rx = receiver or self.protocol
+        dec_op: dict[str, Any] = {"op": "decode", "data": base64.b64encode(received).decode()}
+        if rx.stateful:
+            if receiver is None:
+                dec_op["state"] = self._receiver_state
+            else:
+                if self._mismatch_state is None:
+                    self._mismatch_state = self._one({"op": "initial_state"}, rx.source)["state"]
+                dec_op["state"] = self._mismatch_state
+        wire, framing = frame(self.protocol.version_hash, body)
+        charged = self._setup_bytes if self.messages == 0 else 0
+        self.messages += 1
+        try:
+            dec = self._one(dec_op, rx.source)
+        except CodecFailure as e:
+            return Delivery(wire, framing, {}, charged, enc.get("_fuel"), f"{e.code}: {e.message}")
+        if rx.stateful:
+            if receiver is None:
+                self._receiver_state = dec["state"]
+            else:
+                self._mismatch_state = dec["state"]
         fuel = (enc.get("_fuel") or 0) + (dec.get("_fuel") or 0)
         return Delivery(wire, framing, dec["payload"], charged, fuel)
 

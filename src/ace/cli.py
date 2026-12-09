@@ -342,7 +342,9 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _worker(args: argparse.Namespace) -> int:
-    """Claim pending runs one at a time; requeue runs whose worker died."""
+    """Claim pending runs one at a time. A background thread requeues runs whose
+    worker died (stale heartbeat) every minute, even while this worker is busy."""
+    import threading
     import time
     from datetime import timedelta
 
@@ -355,20 +357,30 @@ def _worker(args: argparse.Namespace) -> int:
     engine = create_engine(database_url(), pool_pre_ping=True)
     worker = Worker(engine, execute)
     print(f"worker {worker.worker_id} started", flush=True)
-    last_recover = 0.0
-    while True:
-        if time.monotonic() - last_recover > 60:
-            recovered = recover(engine, timedelta(minutes=2))
+    stop = threading.Event()
+
+    def recovering() -> None:
+        while not stop.wait(60):
+            try:
+                recovered = recover(engine, timedelta(minutes=2))
+            except Exception as e:  # keep recovering; the next pass may succeed
+                print(f"recovery failed: {type(e).__name__}: {e}", flush=True)
+                continue
             if any(recovered.values()):
                 print(f"recovered {recovered}", flush=True)
-            last_recover = time.monotonic()
-        ran = asyncio.run(worker.run_once())
-        if ran is not None:
-            print(f"run {ran} done", flush=True)
-        if args.once:
-            return 0
-        if ran is None:
-            time.sleep(args.idle_seconds)
+
+    threading.Thread(target=recovering, name="recover", daemon=True).start()
+    try:
+        while True:
+            ran = asyncio.run(worker.run_once())
+            if ran is not None:
+                print(f"run {ran} done", flush=True)
+            if args.once:
+                return 0
+            if ran is None:
+                time.sleep(args.idle_seconds)
+    finally:
+        stop.set()
 
 
 def _analyse(args: argparse.Namespace) -> int:

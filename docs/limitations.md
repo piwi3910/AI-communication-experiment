@@ -40,3 +40,11 @@ These apply to every comparison the platform reports (`ace report`, the dashboar
 - **Budgets are per run.** A launched run (one arm and one seed) gets the configured budget. A run that hits its budget stops early and plays fewer tasks. Its comparison is then marked incomplete if a seed is missing; if only some tasks are missing, its pairs are fewer.
 - **The final test split is not yet used for reported comparisons.** Matched comparisons run on the validation split, the one that promoted E and F (see above). Held-out generalization (ACE-71) and the sealed test split are reported separately when used.
 - **One model family.** Every result is for `qwen3-6-35b-a3b`. Nothing here says how other models communicate, or whether an evolved protocol transfers to them.
+- **A resumed run loses in-memory state.** When a worker dies, its run resumes on another worker without repeating recorded tasks. Some state did not survive the worker:
+  - arm D's private notes (they start empty again);
+  - arm F's stateful codec session (the dictionary is set up again and charged again);
+  - an evolution interrupted mid-generation (its promoted protocol is kept, and the remaining generations are not run).
+
+  The run's `resumed` event records what was kept.
+
+- **Probes are synthetic channel faults.** Corruption flips uniformly random bytes and a version mismatch swaps one decoder. Real channels fail in other ways (bursts, truncation, reordering), so these probes measure sensitivity, not field reliability.

@@ -28,10 +28,11 @@ from ace.agents import Agent, Budget, FileMemoryStore, StopReason, Tool
 from ace.agents.runtime import AgentResult, ToolOutcome
 from ace.codecs.fixed import CodecError, FixedCodec, decode, header_bytes
 from ace.codecs.runner import CodecFailure
-from ace.codecs.session import ProtocolSession, describe
+from ace.codecs.session import Protocol, ProtocolSession, describe
 from ace.config import Arm, ExperimentConfig
 from ace.evaluator.scoring import Score, score_record, score_referential
 from ace.models import ChatMessage, MockAdapter, ModelAdapter, ToolCall, ToolSpec, build_adapter
+from ace.probes import Probe, corrupt, other_codec_id
 from ace.store import ArtifactStore
 from ace.tasks import RecordGenerator, ReferentialGenerator, Task
 
@@ -195,6 +196,9 @@ class EpisodeResult:
     on its first message (arm F)."""
     protocol: str | None = None
     """The protocol version hash an E or F episode used."""
+    probe: dict[str, Any] | None = None
+    """The probe that altered delivery (``ace.probes``) and whether the receiver
+    could decode; None for a clean episode."""
     notes_bytes: dict[str, int] = field(default_factory=dict)
     """Arm D: size of each agent's private notes after the episode. Private memory,
     never transmitted, so not wire bytes; reported for transparency."""
@@ -341,12 +345,16 @@ async def run_episode(
     adapters: dict[str, ModelAdapter] | None = None,
     budget_cap: Budget | None = None,
     session: ProtocolSession | None = None,
+    probe: Probe | None = None,
+    mismatch: Protocol | None = None,
 ) -> EpisodeResult:
     """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
     ``adapters`` replace the configured models (replay uses this); ``budget_cap``
     lowers each agent's budget (a run meter's share of what remains); ``session``
-    is the pair's protocol session, required for arms E and F. Model clients the
-    episode opens itself are closed before it returns."""
+    is the pair's protocol session, required for arms E and F. ``probe`` alters what
+    reaches the receiver (``ace.probes``); ``mismatch`` is the protocol version an
+    E/F receiver runs under a version-mismatch probe. Model clients the episode
+    opens itself are closed before it returns."""
     owned = adapters is None
     if adapters is None:
         adapters = {r: configured_adapter(config, r, seed) for r in ("sender", "receiver")}
@@ -362,6 +370,8 @@ async def run_episode(
             adapters=adapters,
             budget_cap=budget_cap,
             session=session,
+            probe=probe,
+            mismatch=mismatch,
         )
     finally:
         if owned:
@@ -383,6 +393,8 @@ async def _run_episode(
     adapters: dict[str, ModelAdapter],
     budget_cap: Budget | None = None,
     session: ProtocolSession | None = None,
+    probe: Probe | None = None,
+    mismatch: Protocol | None = None,
 ) -> EpisodeResult:
     """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
     ``adapters`` replace the configured models (replay uses this); ``budget_cap``
@@ -408,6 +420,20 @@ async def _run_episode(
     rejected: list[RejectedSend] = []
     delivered: dict[str, Any] = {"message": None}
     action: dict[str, Any] = {}
+    probed: dict[str, Any] | None = None
+    if probe is not None:
+        if not probe.applies_to(arm):
+            raise ValueError(f"probe {probe.name} does not apply to arm {arm}")
+        if probe.kind == "version_mismatch" and arm in CODEC_ARMS and mismatch is None:
+            raise ValueError("a version-mismatch probe on arms E and F needs the older protocol")
+        probed = probe.as_dict() | {"undecodable": False, "error": None}
+    probe_key = f"{seed}:{task.id}"
+
+    def undecodable(error: str) -> dict[str, str]:
+        assert probed is not None
+        probed["undecodable"], probed["error"] = True, error[:300]
+        return {"undecodable": error[:300]}
+
     b = config.arm_settings.B
     c = config.arm_settings.C
     codec = FixedCodec(c.codec, c.compression == "zstd", c.zstd_level)
@@ -431,6 +457,9 @@ async def _run_episode(
             SentMessage(0, text, store.put(raw), len(raw), len(wire), len(wire) - len(raw), outcome)
         )
         delivered["message"] = text
+        if probe is not None and probe.kind == "corrupt":
+            received = corrupt(text.encode(), probe.rate, probe_key)
+            delivered["message"] = received.decode("utf-8", errors="replace")
         return ToolOutcome(json.dumps({"delivered": True, "outcome": outcome}), end_turn=True)
 
     async def send_message(args: dict[str, Any]) -> ToolOutcome:
@@ -447,7 +476,18 @@ async def _run_episode(
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         if session is not None:
             try:
-                d = session.send(payload)
+                if probe is None:
+                    d = session.send(payload)
+                else:
+                    d = session.send_probed(
+                        payload,
+                        channel=(
+                            (lambda b: corrupt(b, probe.rate, probe_key))
+                            if probe.kind == "corrupt"
+                            else None
+                        ),
+                        receiver=mismatch if probe.kind == "version_mismatch" else None,
+                    )
             except CodecFailure as e:
                 # A failed encode is a rejected send: counted, and explained to the
                 # sender (its own payload, the codec's own error) so it can fix it.
@@ -479,7 +519,7 @@ async def _run_episode(
             )
             if d.dictionary_bytes:
                 one_time["dictionary"] = d.dictionary_bytes
-            delivered["message"] = d.decoded
+            delivered["message"] = d.decoded if d.error is None else undecodable(d.error)
             return ToolOutcome(json.dumps({"delivered": True}), end_turn=True)
         try:
             frame, decoded, cpu, peak = _measured_round_trip(codec, payload)
@@ -499,6 +539,16 @@ async def _run_episode(
             )
         )
         delivered["message"] = decoded
+        if probe is not None:
+            received = (
+                corrupt(frame, probe.rate, probe_key)
+                if probe.kind == "corrupt"
+                else frame[:1] + bytes([other_codec_id(frame[1])]) + frame[2:]
+            )
+            try:
+                delivered["message"] = decode(received)
+            except Exception as e:  # any failure to read the frame is undecodable
+                delivered["message"] = undecodable(f"{type(e).__name__}: {e}")
         return ToolOutcome(json.dumps({"delivered": True}), end_turn=True)
 
     async def choose(args: dict[str, Any]) -> ToolOutcome:
@@ -532,7 +582,7 @@ async def _run_episode(
         payload_arm = arm is Arm.C or arm in CODEC_ARMS
         tool = Tool(SEND_PAYLOAD, send_payload) if payload_arm else Tool(SEND, send_message)
         prompt = sender_prompt(arm, family, config)
-        if session is not None:
+        if session is not None and session.protocol.schema:
             prompt += f" The protocol expects payloads shaped as: {describe(session.protocol)}."
         tools = [tool]
         if arm is Arm.D:
@@ -588,6 +638,7 @@ async def _run_episode(
         "messages": [asdict(m) for m in sent],
         "one_time": one_time,
         "rejected": [asdict(r) for r in rejected],
+        "probe": probed,
         "action": action,
         "stop": {
             "sender": sender_result.stop_reason if sender_result else None,
@@ -606,6 +657,7 @@ async def _run_episode(
         score=score,
         messages=sent,
         rejected=rejected,
+        probe=probed,
         sender=sender_result,
         receiver=receiver_result,
         seconds=seconds,

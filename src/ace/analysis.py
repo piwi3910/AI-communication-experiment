@@ -73,6 +73,7 @@ def episode_rows(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
                 "task_seed": task.seed,
                 "split": task.split,
                 "family": task.family,
+                "held_out": ((e.repro or {}).get("task") or {}).get("held_out"),
                 "scored": score is not None,
                 "success": score.success if score else None,
                 "accuracy": score.accuracy if score else None,
@@ -166,6 +167,7 @@ def summarize(
 ) -> list[ArmSummary]:
     """Per-arm summaries. ``seeds`` are the configured seeds a complete paired
     comparison must cover (default: every seed seen)."""
+    rows = base_rows(rows)
     labels = list(dict.fromkeys(r["label"] for r in rows))
     by = {lab: [r for r in rows if r["label"] == lab] for lab in labels}
     if reference is None:
@@ -324,6 +326,73 @@ def paired(
     return out
 
 
+def base_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows of the experiment's own runs, without probe or final-test variants."""
+    return [r for r in rows if "@" not in r["label"]]
+
+
+def _accuracy(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    scored = [r for r in rows if r["scored"]]
+    acc = [r["accuracy"] for r in scored]
+    wins = sum(1 for r in scored if r["success"])
+    return {
+        "episodes": len(scored),
+        "accuracy": statistics.fmean(acc) if acc else None,
+        "accuracy_ci": t_interval(acc),
+        "success_rate": wins / len(scored) if scored else None,
+        "success_ci": wilson(wins, len(scored)),
+    }
+
+
+def generalization(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per arm: accuracy on the split it was developed and selected on (validation)
+    next to the sealed final test, split into in-distribution tasks and held-out
+    attribute combinations (referential only). Reported apart from the main table."""
+    out = []
+    for label in dict.fromkeys(r["label"] for r in base_rows(rows)):
+        test = [r for r in rows if r["label"] == f"{label}@test"]
+        if not test:
+            continue
+        out.append(
+            {
+                "label": label,
+                "validation": _accuracy([r for r in rows if r["label"] == label]),
+                "test_in_distribution": _accuracy([r for r in test if not r["held_out"]]),
+                "test_held_out": _accuracy([r for r in test if r["held_out"]]),
+            }
+        )
+    return out
+
+
+def robustness(
+    rows: list[dict[str, Any]], seeds: Sequence[int] | None = None
+) -> list[dict[str, Any]]:
+    """Per arm and probe: the probed episodes against their clean twins (same task
+    and seed): accuracy difference with intervals, and how often the receiver could
+    not decode at all (Wilson interval)."""
+    out = []
+    for label in dict.fromkeys(r["label"] for r in rows if "@" in r["label"]):
+        base, variant = label.split("@", 1)
+        if variant == "test":
+            continue
+        probed = [r for r in rows if r["label"] == label]
+        clean = [r for r in rows if r["label"] == base]
+        undecodable = [r["metrics"].get("probe.undecodable") for r in probed]
+        failed = sum(1 for u in undecodable if u)
+        out.append(
+            {
+                "label": base,
+                "probe": variant,
+                "clean": _accuracy(clean),
+                "probed": _accuracy(probed),
+                "difference": paired(clean, probed, base, seeds)["accuracy"],
+                "undecodable_rate": failed / len(probed) if probed else None,
+                "undecodable_ci": wilson(failed, len(probed)),
+            }
+        )
+    return out
+
+
 def to_jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(r, sort_keys=True, default=str) + "\n" for r in rows)
 
@@ -377,7 +446,8 @@ def report_markdown(
             "",
         ]
     seeds = sorted({r["seed"] for r in rows})
-    tasks = len({r["task_id"] for r in rows})
+    configured_seeds = experiment.config.get("seeds") or seeds
+    tasks = len({r["task_id"] for r in base_rows(rows)})
     model_desc = ", ".join(
         f"{n}: {mdl.get('model')} ({mdl.get('kind')})" for n, mdl in sorted(models.items())
     )
@@ -453,6 +523,58 @@ def report_markdown(
                 "configured seeds (a run failed, was cancelled, or hit its budget). Their "
                 "differences cover fewer seeds than configured.",
             ]
+    gen = generalization(rows)
+    if gen:
+        lines += [
+            "",
+            "## Generalization: validation against the sealed final test",
+            "",
+            "The final test is played once per frozen run, after every promotion decision. "
+            "Held-out combinations are attribute combinations no training or validation "
+            "task contained (referential tasks only). Field accuracy with a 95% t "
+            "interval; success with a Wilson interval.",
+            "",
+            "| Arm | Validation (n) | Test in-distribution (n) | Test held-out (n) |",
+            "| --- | --- | --- | --- |",
+        ]
+
+        def cell(a: dict[str, Any]) -> str:
+            if not a["episodes"]:
+                return "none"
+            return (
+                f"{_fmt(a['accuracy'], 3)} {_ci(a['accuracy_ci'])}; success "
+                f"{_fmt(a['success_rate'], 2)} {_ci(a['success_ci'])} ({a['episodes']})"
+            )
+
+        for g in gen:
+            lines.append(
+                f"| {g['label']} | {cell(g['validation'])} | {cell(g['test_in_distribution'])} | "
+                f"{cell(g['test_held_out'])} |"
+            )
+    rob = robustness(rows, configured_seeds)
+    if rob:
+        lines += [
+            "",
+            "## Robustness: probed episodes against their clean twins",
+            "",
+            "Each probed episode replays a clean one (same task, seed and arm) with the "
+            "message corrupted in transit or the receiver on another protocol version. "
+            "Differences are probed minus clean field accuracy, with 95% intervals over "
+            "pairs and over seeds; undecodable is the share of messages the receiver "
+            "could not decode at all (Wilson interval).",
+            "",
+            "| Arm | Probe | Clean accuracy | Probed accuracy | Difference (pairs) | "
+            "Difference (seeds) | Undecodable |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for x in rob:
+            d = x["difference"]
+            lines.append(
+                f"| {x['label']} | {x['probe']} | {_fmt(x['clean']['accuracy'], 3)} | "
+                f"{_fmt(x['probed']['accuracy'], 3)} | {_fmt(d['mean'], 3)} {_ci(d['ci'], 3)} | "
+                f"{_ci(d['seed_ci'], 3)} | {_fmt(x['undecodable_rate'], 2)} "
+                f"{_ci(x['undecodable_ci'])} |"
+            )
     lines += [
         "",
         "## Notes",

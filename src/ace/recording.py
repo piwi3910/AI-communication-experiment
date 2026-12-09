@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -134,6 +135,7 @@ class Recorder:
         self._runs: dict[tuple[str, int], tuple[uuid.UUID, dict[str, m.Agent]]] = {}
         self._tasks: dict[str, uuid.UUID] = {}
         self._adopted: dict[tuple[str, int], uuid.UUID] = {}
+        self._population_names: dict[tuple[str, int], str] = {}
 
     @classmethod
     def for_launched_run(
@@ -147,11 +149,27 @@ class Recorder:
         label: str,
         seed: int,
         tasks: dict[str, uuid.UUID],
+        population: str | None = None,
     ) -> "Recorder":
-        """Record into an experiment, run and tasks that ``ace.launch`` created."""
+        """Record into an experiment, run and tasks that ``ace.launch`` created.
+        ``population`` names the run's population (a variant needs its own)."""
         recorder = cls(session, config, store)
         recorder._experiment = experiment
         recorder._adopted[(label, seed)] = run_id
+        name = population or f"{label}/seed-{seed}"
+        recorder._population_names[(label, seed)] = name
+        # A resumed run (its worker died) keeps the population and agents it had.
+        existing = session.scalar(
+            select(m.Population.id).where(
+                m.Population.experiment_id == experiment.id, m.Population.name == name
+            )
+        )
+        if existing is not None:
+            agents = {
+                a.role: a
+                for a in session.scalars(select(m.Agent).where(m.Agent.population_id == existing))
+            }
+            recorder._runs[(label, seed)] = (run_id, agents)
         recorder._tasks.update(tasks)
         return recorder
 
@@ -186,7 +204,9 @@ class Recorder:
                 self.session.add(run)
                 run_id = run.id
             population = m.Population(
-                id=uuid.uuid4(), experiment_id=experiment_id, name=f"{label}/seed-{result.seed}"
+                id=uuid.uuid4(),
+                experiment_id=experiment_id,
+                name=self._population_names.get(key, f"{label}/seed-{result.seed}"),
             )
             self.session.add(population)
             self.session.flush()
@@ -396,6 +416,17 @@ def _write_episode(
     metrics.append(
         _metric(run_id, episode_id, "rejected_sends", len(result.rejected), "count", "measured")
     )
+    if result.probe:  # 1 when the probed receiver could not decode the message
+        metrics.append(
+            _metric(
+                run_id,
+                episode_id,
+                "probe.undecodable",
+                int(bool(result.probe["undecodable"])),
+                "count",
+                "measured",
+            )
+        )
     bytes_ = ledger(result.messages, **result.one_time)
     for name, value in (
         ("raw", bytes_.raw),
