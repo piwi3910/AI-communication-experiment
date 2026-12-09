@@ -1,0 +1,375 @@
+"""Analysis of recorded experiments: per-episode rows, per-arm summaries with
+confidence intervals, paired comparisons, Pareto fronts, exports and reports.
+
+Everything here reads what was recorded; nothing is estimated that was not
+measured. A metric that is missing stays missing (None) and is reported as such.
+Accuracy intervals are Wilson score intervals for success rates and Student-t
+intervals for mean field accuracy; paired differences use a t interval over
+tasks matched by (task, seed).
+"""
+
+import csv
+import io
+import json
+import math
+import statistics
+import uuid
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from scipy import stats
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ace.db import models as m
+
+CONFIDENCE = 0.95
+
+
+def label_of(run: m.Run) -> str:
+    """The arm label a run was recorded under (``experiment:label:seed``)."""
+    parts = run.idempotency_key.split(":")
+    return parts[1] if len(parts) == 3 else run.arm
+
+
+def episode_rows(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
+    """One flat row per recorded episode: identity, score, every metric, repro."""
+    runs = {r.id: r for r in s.scalars(select(m.Run).where(m.Run.experiment_id == experiment_id))}
+    if not runs:
+        return []
+    episodes = list(
+        s.scalars(
+            select(m.Episode).where(m.Episode.run_id.in_(runs)).order_by(m.Episode.started_at)
+        )
+    )
+    ids = [e.id for e in episodes]
+    scores = {
+        sc.episode_id: sc for sc in s.scalars(select(m.Score).where(m.Score.episode_id.in_(ids)))
+    }
+    tasks = {
+        t.id: t
+        for t in s.scalars(select(m.Task).where(m.Task.id.in_({e.task_id for e in episodes})))
+    }
+    metrics: dict[uuid.UUID, dict[str, float | None]] = defaultdict(dict)
+    for metric in s.scalars(select(m.Metric).where(m.Metric.episode_id.in_(ids))):
+        if metric.episode_id is not None:
+            metrics[metric.episode_id][metric.name] = metric.value
+    rows = []
+    for e in episodes:
+        run = runs[e.run_id]
+        score = scores.get(e.id)
+        task = tasks[e.task_id]
+        rows.append(
+            {
+                "experiment_id": str(experiment_id),
+                "run_id": str(run.id),
+                "label": label_of(run),
+                "arm": run.arm,
+                "seed": run.seed,
+                "episode_id": str(e.id),
+                "task_id": str(task.id),
+                "task_seed": task.seed,
+                "split": task.split,
+                "family": task.family,
+                "scored": score is not None,
+                "success": score.success if score else None,
+                "accuracy": score.accuracy if score else None,
+                "metrics": dict(sorted(metrics[e.id].items())),
+                "repro": e.repro,
+            }
+        )
+    return rows
+
+
+def wilson(successes: int, n: int, confidence: float = CONFIDENCE) -> tuple[float, float] | None:
+    if n == 0:
+        return None
+    z = float(stats.norm.ppf(1 - (1 - confidence) / 2))
+    p = successes / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def t_interval(
+    values: Sequence[float], confidence: float = CONFIDENCE
+) -> tuple[float, float] | None:
+    n = len(values)
+    if n < 2:
+        return None
+    mean = statistics.fmean(values)
+    sd = statistics.stdev(values)
+    half = float(stats.t.ppf(1 - (1 - confidence) / 2, n - 1)) * sd / math.sqrt(n)
+    return (mean - half, mean + half)
+
+
+def percentile(values: Sequence[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    k = (len(ordered) - 1) * q
+    lo, hi = math.floor(k), math.ceil(k)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
+
+
+def _tokens(metrics: dict[str, float | None]) -> tuple[float | None, str]:
+    """Input plus output tokens of both roles, and where the counts came from."""
+    total, kinds = 0.0, set()
+    for name, value in metrics.items():
+        parts = name.split(".")
+        if len(parts) == 4 and parts[0] == "tokens" and parts[3] in ("input", "output"):
+            if value is None:
+                return None, "missing"
+            total += value
+            kinds.add(parts[1])
+    if not kinds:
+        return None, "missing"
+    return total, "+".join(sorted(kinds))
+
+
+def _cost(metrics: dict[str, float | None]) -> float | None:
+    values = [v for k, v in metrics.items() if k.startswith("cost.")]
+    if not values or any(v is None for v in values):
+        return None
+    return sum(v for v in values if v is not None)
+
+
+@dataclass
+class ArmSummary:
+    label: str
+    episodes: int
+    scored: int
+    success_rate: float | None
+    success_ci: tuple[float, float] | None
+    accuracy: float | None
+    accuracy_ci: tuple[float, float] | None
+    mean_wire_bytes: float | None
+    mean_amortized_bytes: float | None
+    wire_bytes_per_success: float | None
+    amortized_bytes_per_success: float | None
+    tokens_per_success: float | None
+    token_provenance: str
+    total_cost: float | None
+    latency: dict[str, float | None]
+    vs_reference: dict[str, Any] | None = None
+    pareto_optimal: bool | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def summarize(rows: list[dict[str, Any]], reference: str | None = None) -> list[ArmSummary]:
+    labels = list(dict.fromkeys(r["label"] for r in rows))
+    by = {lab: [r for r in rows if r["label"] == lab] for lab in labels}
+    if reference is None:
+        reference = "A" if "A" in by else (labels[0] if labels else None)
+    out: list[ArmSummary] = []
+    for lab in labels:
+        rs = by[lab]
+        scored = [r for r in rs if r["scored"]]
+        succ = [r for r in scored if r["success"]]
+        acc = [r["accuracy"] for r in scored]
+        wire = [r["metrics"].get("bytes.wire") for r in rs]
+        amort = [r["metrics"].get("bytes.amortized_total") for r in rs]
+        tok = [_tokens(r["metrics"]) for r in rs]
+        lat = [v for r in rs if (v := r["metrics"].get("episode_seconds")) is not None]
+        costs = [_cost(r["metrics"]) for r in rs]
+        known = all(v is not None for v in wire)
+        tokens_known = all(t is not None for t, _ in tok)
+        summary = ArmSummary(
+            label=lab,
+            episodes=len(rs),
+            scored=len(scored),
+            success_rate=len(succ) / len(scored) if scored else None,
+            success_ci=wilson(len(succ), len(scored)),
+            accuracy=statistics.fmean(acc) if acc else None,
+            accuracy_ci=t_interval(acc),
+            mean_wire_bytes=statistics.fmean(wire) if known and wire else None,
+            mean_amortized_bytes=(
+                statistics.fmean(amort) if amort and all(v is not None for v in amort) else None
+            ),
+            wire_bytes_per_success=(sum(wire) / len(succ) if known and succ else None),
+            amortized_bytes_per_success=(
+                sum(amort) / len(succ) if succ and all(v is not None for v in amort) else None
+            ),
+            tokens_per_success=(
+                sum(t for t, _ in tok if t is not None) / len(succ)
+                if tokens_known and succ
+                else None
+            ),
+            token_provenance="+".join(sorted({p for _, p in tok})),
+            total_cost=sum(c for c in costs if c is not None) if all(costs) and costs else None,
+            latency={
+                "p50": percentile(lat, 0.5),
+                "p95": percentile(lat, 0.95),
+                "p99": percentile(lat, 0.99),
+            },
+        )
+        if reference and lab != reference:
+            summary.vs_reference = paired(by[reference], rs, reference)
+        out.append(summary)
+    points = {
+        a.label: {
+            "amortized_bytes": a.mean_amortized_bytes,
+            "tokens_per_success": a.tokens_per_success,
+            "latency_p50": a.latency["p50"],
+            "error": 1 - a.accuracy if a.accuracy is not None else None,
+        }
+        for a in out
+    }
+    front = pareto(points)
+    for a in out:
+        a.pareto_optimal = front.get(a.label)
+    return out
+
+
+def pareto(points: dict[str, dict[str, float | None]]) -> dict[str, bool]:
+    """Points no other point dominates (smaller is better), over the objectives
+    every point measured."""
+    keys = [
+        k for k in next(iter(points.values()), {}) if all(p[k] is not None for p in points.values())
+    ]
+
+    def dominates(a: dict[str, float | None], b: dict[str, float | None]) -> bool:
+        pairs = [(float(a[k] or 0), float(b[k] or 0)) for k in keys]
+        return all(x <= y for x, y in pairs) and any(x < y for x, y in pairs)
+
+    return {
+        name: not any(dominates(o, p) for n, o in points.items() if n != name)
+        for name, p in points.items()
+    }
+
+
+def paired(
+    ref: list[dict[str, Any]], other: list[dict[str, Any]], ref_label: str
+) -> dict[str, Any]:
+    """Accuracy difference (other - reference) over episodes matched by task and seed."""
+
+    def key(r: dict[str, Any]) -> tuple[str, int]:
+        return (r["task_id"], r["seed"])
+
+    base = {key(r): r for r in ref if r["scored"]}
+    diffs = [
+        r["accuracy"] - base[key(r)]["accuracy"] for r in other if r["scored"] and key(r) in base
+    ]
+    return {
+        "reference": ref_label,
+        "pairs": len(diffs),
+        "mean_accuracy_difference": statistics.fmean(diffs) if diffs else None,
+        "ci": t_interval(diffs),
+    }
+
+
+def to_jsonl(rows: list[dict[str, Any]]) -> str:
+    return "".join(json.dumps(r, sort_keys=True, default=str) + "\n" for r in rows)
+
+
+def to_csv(rows: list[dict[str, Any]]) -> str:
+    """Flat columns: identity, score, one column per metric, repro as JSON."""
+    metric_names = sorted({k for r in rows for k in r["metrics"]})
+    head = [k for k in (rows[0] if rows else {}) if k not in ("metrics", "repro")]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([*head, *metric_names, "repro"])
+    for r in rows:
+        w.writerow(
+            [r[k] for k in head]
+            + ["" if r["metrics"].get(n) is None else r["metrics"][n] for n in metric_names]
+            + [json.dumps(r["repro"], sort_keys=True)]
+        )
+    return buf.getvalue()
+
+
+def _fmt(v: Any, digits: int = 1) -> str:
+    if v is None:
+        return "missing"
+    if isinstance(v, float):
+        return f"{v:.{digits}f}"
+    return str(v)
+
+
+def _ci(ci: tuple[float, float] | None, digits: int = 2) -> str:
+    return "n/a" if ci is None else f"[{ci[0]:.{digits}f}, {ci[1]:.{digits}f}]"
+
+
+def report_markdown(
+    experiment: m.Experiment, rows: list[dict[str, Any]], summaries: list[ArmSummary]
+) -> str:
+    models = experiment.config.get("models", {})
+    synthetic = any(mdl.get("kind") == "mock" for mdl in models.values())
+    tag = " (SYNTHETIC: mock models)" if synthetic else ""
+    lines = [
+        f"# Research report: {experiment.name}{tag}",
+        "",
+    ]
+    if synthetic:
+        lines += [
+            "> **Synthetic.** This report was produced with deterministic mock models. "
+            "It exercises the platform; it is not a research result.",
+            "",
+        ]
+    seeds = sorted({r["seed"] for r in rows})
+    tasks = len({r["task_id"] for r in rows})
+    model_desc = ", ".join(
+        f"{n}: {mdl.get('model')} ({mdl.get('kind')})" for n, mdl in sorted(models.items())
+    )
+    lines += [
+        f"- Experiment `{experiment.id}`, config hash `{experiment.config_hash}`",
+        f"- Models: {model_desc}",
+        f"- Family: {experiment.config.get('task', {}).get('family')}; "
+        f"{tasks} tasks; seeds {seeds}; {len(rows)} episodes "
+        f"({sum(r['scored'] for r in rows)} scored by the evaluator)",
+        f"- Intervals: {int(CONFIDENCE * 100)}% (Wilson for success rate, t for mean "
+        "accuracy and paired differences)",
+        "",
+        "## Results per arm",
+        "",
+        "| Arm | Episodes | Success | 95% CI | Field accuracy | Wire B / success | "
+        "Amortized B / success | Tokens / success | Latency p50 / p95 / p99 (s) | Cost | Pareto |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for a in summaries:
+        lat = a.latency
+        lines.append(
+            f"| {a.label} | {a.episodes} | {_fmt(a.success_rate, 2)} | {_ci(a.success_ci)} | "
+            f"{_fmt(a.accuracy, 3)} {_ci(a.accuracy_ci)} | {_fmt(a.wire_bytes_per_success)} | "
+            f"{_fmt(a.amortized_bytes_per_success)} | {_fmt(a.tokens_per_success, 0)} "
+            f"({a.token_provenance}) | {_fmt(lat['p50'], 2)} / {_fmt(lat['p95'], 2)} / "
+            f"{_fmt(lat['p99'], 2)} | {_fmt(a.total_cost, 4)} | "
+            f"{'yes' if a.pareto_optimal else 'no'} |"
+        )
+    comps = [a for a in summaries if a.vs_reference]
+    if comps:
+        ref = comps[0].vs_reference["reference"]  # type: ignore[index]
+        lines += [
+            "",
+            f"## Paired accuracy differences against {ref}",
+            "",
+            "| Arm | Pairs | Mean difference | 95% CI |",
+            "| --- | --- | --- | --- |",
+        ]
+        for a in comps:
+            v = a.vs_reference or {}
+            lines.append(
+                f"| {a.label} | {v['pairs']} | {_fmt(v['mean_accuracy_difference'], 3)} | "
+                f"{_ci(v['ci'], 3)} |"
+            )
+    lines += [
+        "",
+        "## Notes",
+        "",
+        "- Wire bytes include framing and version headers; amortized bytes add "
+        "dictionary, setup and negotiation bytes.",
+        "- Tokens per success are input plus output tokens of both agents divided by "
+        "successful episodes; the provenance column says whether the provider reported "
+        "them or they were estimated. Missing metrics are shown as missing, never zero.",
+        "- Cost is missing unless every model has list prices configured.",
+        "- Pareto: not dominated on amortized bytes, tokens per success, median latency "
+        "and error rate.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def summaries_json(summaries: list[ArmSummary]) -> list[dict[str, Any]]:
+    return [asdict(a) for a in summaries]

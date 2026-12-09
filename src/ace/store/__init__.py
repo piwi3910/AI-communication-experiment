@@ -15,7 +15,10 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
 
 _HASH = re.compile(r"^[0-9a-f]{64}$")
 
@@ -89,3 +92,63 @@ class FileStore:
         if content_hash(data) != digest:
             raise CorruptArtifactError(f"artifact {digest} does not match its hash")
         return data
+
+
+class DbStore:
+    """Artifacts in PostgreSQL (table ``artifact_blobs``): shared by the app and every
+    Job, and durable. Same contract as ``FileStore``: content-addressed, write-once,
+    verified on read."""
+
+    def __init__(self, engine: "Engine") -> None:
+        self.engine = engine
+
+    def exists(self, digest: str) -> bool:
+        from sqlalchemy import select
+
+        from ace.db.models import ArtifactBlob
+
+        _check_hash(digest)
+        with self.engine.connect() as c:
+            return (
+                c.scalar(select(ArtifactBlob.hash).where(ArtifactBlob.hash == digest)) is not None
+            )
+
+    def put(self, data: bytes) -> str:
+        from sqlalchemy.dialects.postgresql import insert
+
+        from ace.db.models import ArtifactBlob
+
+        digest = content_hash(data)
+        with self.engine.begin() as c:
+            c.execute(
+                insert(ArtifactBlob)
+                .values(hash=digest, content=data)
+                .on_conflict_do_nothing(index_elements=["hash"])
+            )
+        return digest
+
+    def get(self, digest: str) -> bytes:
+        from sqlalchemy import select
+
+        from ace.db.models import ArtifactBlob
+
+        _check_hash(digest)
+        with self.engine.connect() as c:
+            data = c.scalar(select(ArtifactBlob.content).where(ArtifactBlob.hash == digest))
+        if data is None:
+            raise ArtifactError(f"no artifact {digest}")
+        data = bytes(data)
+        if content_hash(data) != digest:
+            raise CorruptArtifactError(f"artifact {digest} does not match its hash")
+        return data
+
+
+def default_store(local: Path) -> ArtifactStore:
+    """``DbStore`` when ``ACE_DATABASE_URL`` is set (shared, durable), else a
+    ``FileStore`` under ``local``."""
+    url = os.environ.get("ACE_DATABASE_URL")
+    if not url:
+        return FileStore(local)
+    from sqlalchemy import create_engine
+
+    return DbStore(create_engine(url))

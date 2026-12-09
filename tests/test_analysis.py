@@ -1,0 +1,112 @@
+import csv
+import io
+import json
+import uuid
+from typing import Any
+
+from ace import analysis
+from ace.db import models as m
+
+
+def _row(
+    label: str, task: str, acc: float, wire: float, tokens: float, secs: float
+) -> dict[str, Any]:
+    return {
+        "experiment_id": "e",
+        "run_id": f"r-{label}",
+        "label": label,
+        "arm": label[0],
+        "seed": 1,
+        "episode_id": f"{label}-{task}",
+        "task_id": task,
+        "task_seed": 0,
+        "split": "validation",
+        "family": "record",
+        "scored": True,
+        "success": acc == 1.0,
+        "accuracy": acc,
+        "metrics": {
+            "bytes.wire": wire,
+            "bytes.amortized_total": wire + 10,
+            "tokens.provider.sender.input": tokens / 2,
+            "tokens.provider.receiver.output": tokens / 2,
+            "tokens.provider.sender.reasoning": 999.0,  # inside output, not added again
+            "episode_seconds": secs,
+        },
+        "repro": {"git": "abc"},
+    }
+
+
+ROWS = [
+    *[_row("A", f"t{i}", 1.0, 100, 1000, 10 + i) for i in range(4)],
+    *[_row("B", f"t{i}", 1.0 if i < 3 else 0.5, 40, 800, 5) for i in range(4)],
+]
+
+
+def test_summary_per_arm_with_paired_difference_and_intervals() -> None:
+    a, b = analysis.summarize(ROWS)
+    assert (a.label, a.success_rate, a.wire_bytes_per_success) == ("A", 1.0, 100.0)
+    assert a.tokens_per_success == 1000.0 and a.token_provenance == "provider"
+    assert a.latency["p50"] == 11.5
+    assert b.success_rate == 0.75 and b.wire_bytes_per_success == 160 / 3
+    assert b.amortized_bytes_per_success == 200 / 3
+    assert b.vs_reference is not None
+    assert b.vs_reference["pairs"] == 4
+    assert b.vs_reference["mean_accuracy_difference"] == -0.125
+    lo, hi = b.vs_reference["ci"]
+    assert lo < -0.125 < hi
+    assert b.success_ci is not None and b.success_ci[0] < 0.75 < b.success_ci[1]
+    assert a.pareto_optimal and b.pareto_optimal  # neither dominates the other
+
+
+def test_a_missing_metric_stays_missing() -> None:
+    rows = [dict(r, metrics={**r["metrics"], "tokens.provider.sender.input": None}) for r in ROWS]
+    a, _ = analysis.summarize(rows)
+    assert a.tokens_per_success is None
+    assert "missing" in analysis.report_markdown(_exp("real"), rows, [a])
+
+
+def test_wilson_and_t_intervals() -> None:
+    assert analysis.wilson(0, 0) is None
+    lo, hi = analysis.wilson(10, 10)  # type: ignore[misc]
+    assert abs(hi - 1.0) < 1e-9 and 0.6 < lo < 0.75
+    assert analysis.t_interval([1.0]) is None
+
+
+def test_exports_carry_every_metric_and_the_repro_metadata() -> None:
+    lines = analysis.to_jsonl(ROWS).splitlines()
+    assert len(lines) == 8 and json.loads(lines[0])["repro"] == {"git": "abc"}
+    table = list(csv.DictReader(io.StringIO(analysis.to_csv(ROWS))))
+    assert len(table) == 8
+    assert table[0]["bytes.wire"] == "100" and json.loads(table[0]["repro"]) == {"git": "abc"}
+
+
+def _exp(kind: str) -> m.Experiment:
+    return m.Experiment(
+        id=uuid.uuid4(),
+        name="demo",
+        config_hash="h",
+        config={"models": {"q": {"kind": kind, "model": "x"}}, "task": {"family": "record"}},
+    )
+
+
+def test_reports_from_mock_runs_are_labelled_synthetic_in_title_and_body() -> None:
+    text = analysis.report_markdown(_exp("mock"), ROWS, analysis.summarize(ROWS))
+    title, *body = text.splitlines()
+    assert "SYNTHETIC" in title
+    assert any("**Synthetic.**" in line for line in body)
+    real = analysis.report_markdown(_exp("openai"), ROWS, analysis.summarize(ROWS))
+    assert "ynthetic" not in real
+
+
+def test_reports_show_bytes_and_tokens_per_success_amortized_cost_and_percentiles() -> None:
+    text = analysis.report_markdown(_exp("openai"), ROWS, analysis.summarize(ROWS))
+    for heading in (
+        "Wire B / success",
+        "Amortized B / success",
+        "Tokens / success",
+        "p50 / p95 / p99",
+        "Cost",
+    ):
+        assert heading in text
+    assert "| B | 4 | 0.75 |" in text

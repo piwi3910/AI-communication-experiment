@@ -14,6 +14,7 @@ from fastapi import FastAPI, Response
 from sqlalchemy import Engine, create_engine
 
 from ace import __version__
+from ace.api import router as api_router
 from ace.db import database_url
 
 
@@ -56,6 +57,7 @@ def check_database() -> MigrationState:
 
 
 app = FastAPI(title="ace", version=__version__)
+app.include_router(api_router)
 
 
 @app.get("/healthz")
