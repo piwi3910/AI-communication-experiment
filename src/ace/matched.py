@@ -1,0 +1,212 @@
+"""Matched-arm runs: several arms on identical tasks, models, budgets and seeds.
+
+Each arm (or arm variant, such as arm C with and without compression) is an
+``ArmEntry`` with its own config. A matched run refuses to start unless every entry
+agrees on the task spec, models, roles, budgets and seeds; only an arm's own
+settings may differ. Every entry then runs every task of the chosen split under
+every seed, so results pair up per (task, seed) for comparison.
+
+The final test split is never run here: it is opened only by the evaluator for a
+frozen run (``ace.evaluator.final_test``).
+"""
+
+import statistics
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from ace.agents import FileMemoryStore
+from ace.config import Arm, ExperimentConfig, parse_config
+from ace.episode import SUPPORTED_ARMS, EpisodeResult, run_episode
+from ace.store import ArtifactStore
+from ace.tasks.splits import SplitTask, build_splits, plan_for
+
+MATCHED_FIELDS = ("task", "models", "roles", "budgets", "seeds")
+
+
+class MismatchError(ValueError):
+    """Arms would not be compared on equal terms."""
+
+
+@dataclass(frozen=True)
+class ArmEntry:
+    label: str
+    arm: Arm
+    config: ExperimentConfig
+
+
+def entries_for(config: ExperimentConfig, *, c_variants: bool = True) -> list[ArmEntry]:
+    """One entry per configured arm. Arm C, if present, runs both with and without
+    compression (on small payloads compression can cost bytes; the strongest fixed
+    baseline must be in the comparison)."""
+    entries: list[ArmEntry] = []
+    for arm in config.arms:
+        if arm is Arm.C and c_variants:
+            for compression in ("none", "zstd"):
+                data = config.resolved()
+                data["arm_settings"]["C"]["compression"] = compression
+                variant = parse_config(data)
+                name = config.arm_settings.C.codec + ("+zstd" if compression == "zstd" else "")
+                entries.append(ArmEntry(f"C:{name}", arm, variant))
+        else:
+            entries.append(ArmEntry(str(arm), arm, config))
+    return entries
+
+
+def check_matched(entries: list[ArmEntry]) -> None:
+    if not entries:
+        raise MismatchError("no arms to run")
+    labels = [e.label for e in entries]
+    if len(set(labels)) != len(labels):
+        raise MismatchError(f"arm labels repeat: {labels}")
+    unsupported = [e.label for e in entries if e.arm not in SUPPORTED_ARMS]
+    if unsupported:
+        raise MismatchError(f"arms not available yet: {', '.join(unsupported)}")
+    ref = entries[0]
+    ref_data = ref.config.resolved()
+    for e in entries[1:]:
+        data = e.config.resolved()
+        differ = [f for f in MATCHED_FIELDS if data[f] != ref_data[f]]
+        if differ:
+            raise MismatchError(
+                f"arm {e.label} differs from {ref.label} in {', '.join(differ)}: "
+                "a matched run needs identical tasks, models, budgets and seeds"
+            )
+
+
+@dataclass(frozen=True)
+class Outcome:
+    label: str
+    arm: str
+    task_id: str
+    seed: int
+    success: bool
+    accuracy: float
+    messages: int
+    raw_bytes: int
+    wire_bytes: int
+    rejected_sends: int
+    seconds: float
+    episode_id: str
+
+
+def outcome_of(label: str, r: EpisodeResult) -> Outcome:
+    return Outcome(
+        label=label,
+        arm=str(r.arm),
+        task_id=r.task.id,
+        seed=r.seed,
+        success=r.success,
+        accuracy=r.score.accuracy,
+        messages=len(r.messages),
+        raw_bytes=sum(m.raw_bytes for m in r.messages),
+        wire_bytes=sum(m.wire_bytes for m in r.messages),
+        rejected_sends=len(r.rejected),
+        seconds=r.seconds,
+        episode_id=r.episode_id,
+    )
+
+
+@dataclass
+class MatchedResult:
+    labels: list[str]
+    split: str
+    outcomes: list[Outcome] = field(default_factory=list)
+
+    def paired(self) -> dict[tuple[str, int], dict[str, Outcome]]:
+        """Outcomes per (task, seed), keyed by arm label. Every key has every arm."""
+        pairs: dict[tuple[str, int], dict[str, Outcome]] = {}
+        for o in self.outcomes:
+            pairs.setdefault((o.task_id, o.seed), {})[o.label] = o
+        return pairs
+
+    def report(self, reference: str | None = None) -> list[dict[str, Any]]:
+        """Per arm: accuracy next to the control arm's, bytes, and a paired
+        comparison with ``reference`` (default: arm A if run, else the first arm)."""
+        pairs = self.paired()
+        ref = reference or ("A" if "A" in self.labels else self.labels[0])
+        control = "control" if "control" in self.labels else None
+        rows = []
+        for label in self.labels:
+            mine = [p[label] for p in pairs.values()]
+            row: dict[str, Any] = {
+                "arm": label,
+                "episodes": len(mine),
+                "accuracy": statistics.fmean(o.accuracy for o in mine),
+                "success_rate": statistics.fmean(o.success for o in mine),
+                "control_accuracy": (
+                    statistics.fmean(p[control].accuracy for p in pairs.values())
+                    if control
+                    else None
+                ),
+                "mean_raw_bytes": statistics.fmean(o.raw_bytes for o in mine),
+                "mean_wire_bytes": statistics.fmean(o.wire_bytes for o in mine),
+                "rejected_sends": sum(o.rejected_sends for o in mine),
+            }
+            if label != ref:
+                diffs = [p[label].accuracy - p[ref].accuracy for p in pairs.values()]
+                ref_wire = sum(p[ref].wire_bytes for p in pairs.values())
+                row["vs"] = {
+                    "reference": ref,
+                    "pairs": len(diffs),
+                    "mean_accuracy_difference": statistics.fmean(diffs),
+                    "better": sum(d > 0 for d in diffs),
+                    "same": sum(d == 0 for d in diffs),
+                    "worse": sum(d < 0 for d in diffs),
+                    "wire_bytes_ratio": (
+                        sum(p[label].wire_bytes for p in pairs.values()) / ref_wire
+                        if ref_wire
+                        else None
+                    ),
+                }
+            rows.append(row)
+        return rows
+
+
+def _scope(label: str) -> str:
+    """An arm label as a memory-scope component (letters, digits, ``._-`` only)."""
+    return "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in label)
+
+
+OnEpisode = Callable[[ArmEntry, SplitTask, EpisodeResult], Awaitable[None] | None]
+
+
+def tasks_for(config: ExperimentConfig, split: Literal["train", "validation"]) -> list[SplitTask]:
+    splits = build_splits(plan_for(config.task))
+    return splits.train if split == "train" else splits.validation
+
+
+async def run_matched(
+    entries: list[ArmEntry],
+    *,
+    store: ArtifactStore,
+    memory: FileMemoryStore,
+    split: Literal["train", "validation"] = "validation",
+    limit: int | None = None,
+    on_episode: OnEpisode | None = None,
+    experiment_id: str = "matched",
+) -> MatchedResult:
+    check_matched(entries)
+    if split not in ("train", "validation"):
+        raise MismatchError("the final test split is opened only by the evaluator")
+    base = entries[0].config
+    tasks = tasks_for(base, split)[:limit]
+    result = MatchedResult([e.label for e in entries], split)
+    for seed in base.seeds:
+        for t in tasks:
+            for e in entries:
+                r = await run_episode(
+                    e.config,
+                    arm=e.arm,
+                    seed=seed,
+                    store=store,
+                    memory=memory,
+                    experiment_id=f"{experiment_id}-{_scope(e.label)}",
+                    task=t.task,
+                )
+                result.outcomes.append(outcome_of(e.label, r))
+                if on_episode is not None:
+                    maybe = on_episode(e, t, r)
+                    if maybe is not None:
+                        await maybe
+    return result
