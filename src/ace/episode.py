@@ -82,6 +82,13 @@ _ACT = {
 }
 
 
+PAYLOAD_KEY = {"record": "record", "referential": "target"}
+"""The payload schema evolved protocols are written for (``ace.evolve``): the
+family's key from the sender's view. It is the protocol ABI's public contract."""
+
+MAX_ENCODE_ATTEMPTS = 3
+
+
 def sender_prompt(arm: Arm, family: str, config: ExperimentConfig) -> str:
     base = f"You are the sender in a communication game. {_SEE[family]}"
     if arm is Arm.A:
@@ -97,9 +104,12 @@ def sender_prompt(arm: Arm, family: str, config: ExperimentConfig) -> str:
     if arm is Arm.C:
         return f"{base}, by calling send_payload exactly once with a JSON object."
     if arm in CODEC_ARMS:
+        key = PAYLOAD_KEY[family]
         return (
-            f"{base}, by calling send_payload exactly once with a JSON object. It is encoded "
-            "with your population's current protocol, which the receiver decodes."
+            f"{base}, by calling send_payload exactly once. It is encoded with your "
+            "population's current protocol, which the receiver decodes. The protocol's "
+            f'payload schema is {{"{key}": <object>}}: pass the `{key}` object from your '
+            "view unchanged, with every field and value exactly as given."
         )
     if arm is Arm.D:
         return (
@@ -335,6 +345,48 @@ async def run_episode(
     """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
     ``adapters`` replace the configured models (replay uses this); ``budget_cap``
     lowers each agent's budget (a run meter's share of what remains); ``session``
+    is the pair's protocol session, required for arms E and F. Model clients the
+    episode opens itself are closed before it returns."""
+    owned = adapters is None
+    if adapters is None:
+        adapters = {r: configured_adapter(config, r, seed) for r in ("sender", "receiver")}
+    try:
+        return await _run_episode(
+            config,
+            arm=arm,
+            seed=seed,
+            store=store,
+            memory=memory,
+            experiment_id=experiment_id,
+            task=task,
+            adapters=adapters,
+            budget_cap=budget_cap,
+            session=session,
+        )
+    finally:
+        if owned:
+            for adapter in adapters.values():
+                close = getattr(adapter, "aclose", None)
+                if close is not None:
+                    await close()
+
+
+async def _run_episode(
+    config: ExperimentConfig,
+    *,
+    arm: Arm,
+    seed: int,
+    store: ArtifactStore,
+    memory: FileMemoryStore,
+    experiment_id: str,
+    task: Task | None = None,
+    adapters: dict[str, ModelAdapter],
+    budget_cap: Budget | None = None,
+    session: ProtocolSession | None = None,
+) -> EpisodeResult:
+    """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
+    ``adapters`` replace the configured models (replay uses this); ``budget_cap``
+    lowers each agent's budget (a run meter's share of what remains); ``session``
     is the pair's protocol session, required for arms E and F."""
     if arm not in SUPPORTED_ARMS:
         raise NotImplementedError(f"arm {arm} arrives with the evolving-protocol milestones")
@@ -343,8 +395,6 @@ async def run_episode(
     task = task or default_task(config, seed)
     family = task.family
     one_time: dict[str, int] = {}
-    if adapters is None:
-        adapters = {r: configured_adapter(config, r, seed) for r in ("sender", "receiver")}
     run_id = str(uuid.uuid4())
     episode_id = str(uuid.uuid4())
     half = Budget(tokens=config.budgets.tokens // 2, seconds=config.budgets.wall_clock_seconds / 2)
@@ -399,7 +449,23 @@ async def run_episode(
             try:
                 d = session.send(payload)
             except CodecFailure as e:
-                return ToolOutcome(json.dumps({"error": f"cannot encode payload: {e.code}"}))
+                # A failed encode is a rejected send: counted, and explained to the
+                # sender (its own payload, the codec's own error) so it can fix it.
+                rejected.append(
+                    RejectedSend(
+                        len(rejected) + 1, len(raw.encode()), f"{e.code}: {e.message}"[:300]
+                    )
+                )
+                left = MAX_ENCODE_ATTEMPTS - len(rejected)
+                return ToolOutcome(
+                    json.dumps(
+                        {
+                            "error": f"cannot encode payload: {e.code}: {e.message[:300]}",
+                            "attempts_left": left,
+                        }
+                    ),
+                    end_turn=left <= 0,
+                )
             sent.append(
                 SentMessage(
                     0,

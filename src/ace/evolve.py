@@ -27,6 +27,7 @@ from ace.codecs.runner import CodecRunner
 from ace.codecs.session import Protocol
 from ace.config import Arm, ExperimentConfig
 from ace.db import models as m
+from ace.episode import PAYLOAD_KEY
 from ace.evolution import CodecTrials, Participant, run_evolution
 from ace.mcp.tools import AgentContext, AgentTools
 from ace.models import build_adapter
@@ -38,7 +39,7 @@ REFERENCE = Path(reference_codec.__file__).read_text()
 
 
 def _payload(family: str, sender_view: dict[str, Any]) -> dict[str, Any]:
-    key = "record" if family == "record" else "target"
+    key = PAYLOAD_KEY[family]
     return {key: sender_view[key]}
 
 

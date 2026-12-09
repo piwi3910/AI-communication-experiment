@@ -139,6 +139,10 @@ class OpenAICompatAdapter:
             ),
         )
 
+    async def aclose(self) -> None:
+        """Close the HTTP client while its event loop is still running."""
+        await self._client.close()
+
     async def _streamed(
         self, kwargs: dict[str, Any]
     ) -> tuple[str | None, tuple[ToolCall, ...], str, Any]:

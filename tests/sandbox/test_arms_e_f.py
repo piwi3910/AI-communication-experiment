@@ -91,6 +91,18 @@ def test_diverging_states_fail_the_message(pool: SandboxPool, tmp_path: Path) ->
         )
     )
     assert r.messages == [] and not r.success
+    # each failed encode is a counted, explained rejected send, at most three
+    assert 1 <= len(r.rejected) <= 3
+    assert all(x.reason.startswith("E_ROUNDTRIP: ") for x in r.rejected)
+
+
+def test_the_sender_is_told_the_protocol_payload_schema() -> None:
+    from ace.episode import sender_prompt
+
+    for family, key in (("record", "record"), ("referential", "target")):
+        for arm in (Arm.E, Arm.F):
+            prompt = sender_prompt(arm, family, config())
+            assert f'{{"{key}": <object>}}' in prompt and "unchanged" in prompt
 
 
 def test_arms_need_the_right_protocol() -> None:
