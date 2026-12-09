@@ -13,7 +13,8 @@ The project is a uv-managed Python 3.13 package (`src/ace`, tests in `tests/`).
 - `make setup`: `uv sync`, which creates `.venv` and installs everything.
 - `make lint`: `ruff check`, `ruff format --check` and `mypy` (strict). It exits non-zero on any finding.
 - `make format`: apply ruff formatting and safe fixes.
-- `make test`: the full pytest suite.
+- `make test`: the full pytest suite. Integration tests (marked `integration`) run only when `ACE_TEST_DATABASE_URL` is set; each migrates a throwaway schema and drops it. CI sets it to a PostgreSQL service. Locally, port-forward shared-pg and add `?gssencmode=disable` to the URL.
+- Migrations: Alembic, configured in `alembic.ini` with scripts in `src/ace/db/migrations`. The URL comes from `ACE_DATABASE_URL`: `uv run alembic upgrade head`; new revision: `uv run alembic revision --autogenerate -m "..."`.
 - `make check`: lint, then test.
 - One test: `uv run pytest tests/test_cli.py::test_version_prints_package_version`.
 - The CLI: `uv run ace --help`.

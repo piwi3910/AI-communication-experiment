@@ -1,0 +1,299 @@
+"""The persisted experiment entities.
+
+Every reference to an immutable artifact is the artifact's SHA-256 content hash, a
+foreign key to ``artifacts.hash``. No row stores a path or URL to mutable storage.
+
+Hidden task answers live in ``task_answers``, apart from ``tasks``, so the evaluator
+can be given access that agents never have (ACE-35).
+"""
+
+import uuid
+from datetime import datetime
+from typing import Any, ClassVar
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Double,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+NAMING = {
+    "ix": "ix_%(table_name)s_%(column_0_N_name)s",
+    "uq": "uq_%(table_name)s_%(column_0_N_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+SHA256_HEX = "^[0-9a-f]{64}$"
+
+
+class Base(DeclarativeBase):
+    metadata = MetaData(naming_convention=NAMING)
+    type_annotation_map: ClassVar[dict[Any, Any]] = {
+        dict[str, Any]: JSONB,
+        uuid.UUID: UUID(as_uuid=True),
+    }
+
+
+def _id() -> Mapped[uuid.UUID]:
+    return mapped_column(primary_key=True, server_default=text("gen_random_uuid()"))
+
+
+def _created() -> Mapped[datetime]:
+    return mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+def _artifact(nullable: bool = False) -> Mapped[str]:
+    return mapped_column(
+        String(64), ForeignKey("artifacts.hash", ondelete="RESTRICT"), nullable=nullable
+    )
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class Artifact(Base):
+    """An immutable blob, addressed by the SHA-256 of its bytes."""
+
+    __tablename__ = "artifacts"
+    __table_args__ = (CheckConstraint(f"hash ~ '{SHA256_HEX}'", name="hash_is_sha256"),)
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    media_type: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = _created()
+
+
+class Experiment(Base):
+    __tablename__ = "experiments"
+
+    id: Mapped[uuid.UUID] = _id()
+    name: Mapped[str] = mapped_column(String(255))
+    config: Mapped[dict[str, Any]]
+    config_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = _created()
+
+
+RUN_STATUSES = ("pending", "running", "succeeded", "failed", "cancelled")
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    __table_args__ = (CheckConstraint(_in("status", RUN_STATUSES), name="status_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    experiment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("experiments.id"))
+    arm: Mapped[str] = mapped_column(String(64))
+    seed: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), server_default="pending")
+    idempotency_key: Mapped[str] = mapped_column(String(255), unique=True)
+    config_hash: Mapped[str] = mapped_column(String(64))
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created()
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Population(Base):
+    __tablename__ = "populations"
+    __table_args__ = (UniqueConstraint("experiment_id", "name"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    experiment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("experiments.id"))
+    name: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = _created()
+
+
+AGENT_ROLES = ("sender", "receiver", "observer")
+
+
+class Agent(Base):
+    __tablename__ = "agents"
+    __table_args__ = (CheckConstraint(_in("role", AGENT_ROLES), name="role_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"))
+    role: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = _created()
+
+
+SPLITS = ("train", "validation", "test")
+
+
+class Task(Base):
+    """What each side sees. The answer is in ``task_answers``, never here."""
+
+    __tablename__ = "tasks"
+    __table_args__ = (CheckConstraint(_in("split", SPLITS), name="split_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    family: Mapped[str] = mapped_column(String(64))
+    generator_version: Mapped[str] = mapped_column(String(64))
+    seed: Mapped[int] = mapped_column(BigInteger)
+    split: Mapped[str] = mapped_column(String(16))
+    sender_view: Mapped[dict[str, Any]]
+    receiver_view: Mapped[dict[str, Any]]
+    created_at: Mapped[datetime] = _created()
+
+
+class TaskAnswer(Base):
+    """The hidden answer to a task, readable by the evaluator alone."""
+
+    __tablename__ = "task_answers"
+
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    answer: Mapped[dict[str, Any]]
+
+
+PROTOCOL_STATUSES = ("candidate", "active", "retired", "rejected", "quarantined")
+
+
+class ProtocolVersion(Base):
+    """An immutable protocol version. Changes are new versions with a parent."""
+
+    __tablename__ = "protocol_versions"
+    __table_args__ = (
+        CheckConstraint(_in("status", PROTOCOL_STATUSES), name="status_known"),
+        CheckConstraint(f"version_hash ~ '{SHA256_HEX}'", name="version_hash_is_sha256"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    population_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("populations.id"))
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
+    version_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    source_artifact_hash: Mapped[str] = _artifact()
+    dictionary_artifact_hash: Mapped[str | None] = _artifact(nullable=True)
+    schema: Mapped[dict[str, Any]]
+    compatibility: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(String(16), server_default="candidate")
+    created_at: Mapped[datetime] = _created()
+
+
+class Episode(Base):
+    __tablename__ = "episodes"
+
+    id: Mapped[uuid.UUID] = _id()
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tasks.id"))
+    protocol_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("protocol_versions.id")
+    )
+    success: Mapped[bool | None] = mapped_column(Boolean)
+    trace_artifact_hash: Mapped[str | None] = _artifact(nullable=True)
+    started_at: Mapped[datetime] = _created()
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    __table_args__ = (
+        UniqueConstraint("episode_id", "seq"),
+        CheckConstraint("wire_bytes >= raw_bytes", name="wire_includes_payload"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    episode_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("episodes.id"))
+    seq: Mapped[int] = mapped_column(Integer)
+    sender_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"))
+    recipient_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"))
+    protocol_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("protocol_versions.id")
+    )
+    payload_artifact_hash: Mapped[str] = _artifact()
+    raw_bytes: Mapped[int] = mapped_column(Integer)
+    wire_bytes: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created()
+
+
+PROPOSAL_STATUSES = ("proposed", "tested", "negotiating", "submitted", "promoted", "rejected")
+
+
+class Proposal(Base):
+    __tablename__ = "proposals"
+    __table_args__ = (CheckConstraint(_in("status", PROPOSAL_STATUSES), name="status_known"),)
+
+    id: Mapped[uuid.UUID] = _id()
+    protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
+    parent_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("protocol_versions.id"))
+    proposer_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"))
+    rationale: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), server_default="proposed")
+    created_at: Mapped[datetime] = _created()
+
+
+NEGOTIATION_DECISIONS = ("accept", "reject")
+
+
+class Negotiation(Base):
+    __tablename__ = "negotiations"
+    __table_args__ = (
+        CheckConstraint(_in("decision", NEGOTIATION_DECISIONS), name="decision_known"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    proposal_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("proposals.id"))
+    peer_agent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("agents.id"))
+    decision: Mapped[str] = mapped_column(String(8))
+    traffic_bytes: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _created()
+
+
+EVALUATION_DECISIONS = ("promote", "reject", "quarantine", "pending")
+
+
+class Evaluation(Base):
+    __tablename__ = "evaluations"
+    __table_args__ = (
+        CheckConstraint(_in("split", SPLITS), name="split_known"),
+        CheckConstraint(_in("decision", EVALUATION_DECISIONS), name="decision_known"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    protocol_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("protocol_versions.id"))
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    split: Mapped[str] = mapped_column(String(16))
+    accuracy: Mapped[float | None] = mapped_column(Double)
+    decision: Mapped[str] = mapped_column(String(16), server_default="pending")
+    details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _created()
+
+
+PROVENANCES = ("provider_reported", "measured", "estimated", "missing")
+
+
+class Metric(Base):
+    """One measurement. A metric that could not be measured has provenance
+    ``missing`` and a NULL value, never zero."""
+
+    __tablename__ = "metrics"
+    __table_args__ = (
+        CheckConstraint(_in("provenance", PROVENANCES), name="provenance_known"),
+        CheckConstraint("(provenance = 'missing') = (value IS NULL)", name="missing_iff_no_value"),
+    )
+
+    id: Mapped[uuid.UUID] = _id()
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    episode_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("episodes.id"))
+    message_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("messages.id"))
+    name: Mapped[str] = mapped_column(String(128))
+    value: Mapped[float | None] = mapped_column(Double)
+    unit: Mapped[str] = mapped_column(String(32))
+    provenance: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = _created()
