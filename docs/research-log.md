@@ -65,3 +65,35 @@ This is a real run, not synthetic. Qwen3.6 (`qwen3-6-35b-a3b`, served as `nvidia
 - The control arm sits at chance level (0.2, with 4 candidates per task), as it should.
 - Every communicating arm solved every task, so on this family accuracy does not separate the arms. Bytes do: concise English under a 48-byte cap beat fixed MessagePack. As in the codec-level measurement, zstd made small payloads bigger.
 - The referential task is too easy to discriminate between protocols. Arms D to F will need the record family, or harder referential settings with more candidates and shared attributes.
+
+## 2026-12-09: arms D to F with real agents, first attempt (ACE-60)
+
+This is a real run. Qwen3.6 played every role through the fastllm gateway (kw Job `ace-run-20261209-211955`, image `2090928`): `ace evolve examples/qwen-arms-m5.yaml --arms E F --matched --limit 10`, on the record family, seed 1.
+
+**Evolution: nothing was promoted in either arm.**
+
+- **Arm E** (experiment `65018527-…`). The proposer wrote six codecs in generation 0 and spent 77k tokens over two generations. Every one failed its own `test_protocol` (`E_ENCODE` or `E_ROUNDTRIP`). The peer, at 37k tokens, rejected all six. After two generations without a promotion the loop stopped on its plateau limit.
+- **Arm F** (experiment `013998e4-…`). The proposer registered nothing, spending 19k tokens over two generations.
+
+A platform defect contributed. Test failures reached the agent with an empty message, so it could see _that_ a codec failed but not _why_, and every candidate was a fresh root rather than a fix. This is fixed in #36: failures now carry the codec's error message or the first field that differs. Without transcripts, the F result cannot be diagnosed; they are now kept.
+
+**Matched comparison** (experiment `d6894911-…`). All arms ran on the same 10 validation tasks, scored by the evaluator. E and F fell back to the reference codec. The run spent 248k of 1.5M tokens and 870 s.
+
+| Arm              | Accuracy (field) | Mean wire bytes | p50 episode |
+| ---------------- | ---------------- | --------------- | ----------- |
+| control          | 0.24             | 0               | 0.2 s       |
+| A (English)      | 1.0              | 169.0           | 13.3 s      |
+| B (≤ 48 bytes)   | 0.70             | 68.9            | 26.7 s      |
+| C msgpack        | 1.0              | 111.8           | 8.0 s       |
+| C msgpack + zstd | 1.0              | 119.7           | 0.3 s       |
+| D (shorthand)    | 0.875            | 60.4            | 13.8 s      |
+| E (reference)    | 1.0              | 120.9           | 10.2 s      |
+| F (reference)    | 1.0              | 120.9           | 4.3 s       |
+
+**Reading it.**
+
+- On the record family the arms separate, unlike on referential.
+- Arm B's 48-byte cap costs accuracy, because an 8-field record does not fit.
+- Arm D's private-notes shorthand used the fewest bytes, 64% below English, while losing an eighth of the fields.
+- With 10 tasks and one seed these are observations, not findings.
+- The control's 0.24 is field-level guessing.
