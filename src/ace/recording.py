@@ -370,7 +370,7 @@ def _write_episode(
     metrics.append(
         _metric(run_id, episode_id, "rejected_sends", len(result.rejected), "count", "measured")
     )
-    bytes_ = ledger(result.messages)
+    bytes_ = ledger(result.messages, **result.one_time)
     for name, value in (
         ("raw", bytes_.raw),
         ("framing", bytes_.framing),

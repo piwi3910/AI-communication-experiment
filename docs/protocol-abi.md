@@ -101,7 +101,7 @@ In lossless mode, `test_protocol` requires `decode(encode(x)) == x` for every pu
 A stateful codec carries state across the messages of one conversation, such as a growing dictionary.
 
 - **Bounded state.** State is a JSON value of at most 64 KiB canonical. Larger state fails the operation with `E_TOO_LARGE`.
-- **Reset.** Every conversation (one episode, one sender and receiver pair) starts from `initial_state()`. The canonical bytes of the initial state count as dictionary bytes. They are paid once per conversation and amortized over its messages.
+- **Reset.** A conversation is one sender and receiver pair's session: every episode of that pair within one seed of a run, so a codec can learn from earlier messages. Each session starts from `initial_state()`. The canonical bytes of the initial state, plus any dictionary artifact, count as dictionary bytes. They are charged once per session, to its first message, so totals are exact (`ace.codecs.session`).
 - **Synchronization.** The platform holds both sides' state, not the codec. A message is encoded with the sender's state and decoded with the receiver's. Both states then advance to what the calls returned. The two states must be equal after every message. If they differ, the conversation fails with `E_ROUNDTRIP` and the codec is not lossless.
 - **Replay.** A conversation can be replayed exactly from `initial_state()` and its message sequence, because codecs are deterministic. The platform stores both, so any state can be reconstructed and audited.
 - **Accounting.** State never travels outside messages. Any state the receiver needs must be derivable from the initial state and the messages, both of which are counted. There is no side channel for state.

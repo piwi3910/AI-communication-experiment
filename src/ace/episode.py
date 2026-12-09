@@ -27,6 +27,8 @@ from typing import Any, Literal
 from ace.agents import Agent, Budget, FileMemoryStore, StopReason, Tool
 from ace.agents.runtime import AgentResult, ToolOutcome
 from ace.codecs.fixed import CodecError, FixedCodec, decode, header_bytes
+from ace.codecs.runner import CodecFailure
+from ace.codecs.session import ProtocolSession, describe
 from ace.config import Arm, ExperimentConfig
 from ace.evaluator.scoring import Score, score_record, score_referential
 from ace.models import ChatMessage, MockAdapter, ModelAdapter, ToolCall, ToolSpec, build_adapter
@@ -34,7 +36,8 @@ from ace.store import ArtifactStore
 from ace.tasks import RecordGenerator, ReferentialGenerator, Task
 
 ENVELOPE_VERSION = 1
-SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C, Arm.D)
+SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C, Arm.D, Arm.E, Arm.F)
+CODEC_ARMS = (Arm.E, Arm.F)
 MAX_NOTES_BYTES = 2048
 
 SEND = ToolSpec(
@@ -93,6 +96,11 @@ def sender_prompt(arm: Arm, family: str, config: ExperimentConfig) -> str:
         )
     if arm is Arm.C:
         return f"{base}, by calling send_payload exactly once with a JSON object."
+    if arm in CODEC_ARMS:
+        return (
+            f"{base}, by calling send_payload exactly once with a JSON object. It is encoded "
+            "with your population's current protocol, which the receiver decodes."
+        )
     if arm is Arm.D:
         return (
             f"{base}, by calling send_message exactly once. You play many rounds with the "
@@ -171,6 +179,12 @@ class EpisodeResult:
     seconds: float
     trace_hash: str
     agent_models: dict[str, str] = field(default_factory=dict)
+    one_time: dict[str, int] = field(default_factory=dict)
+    """One-time bytes charged to this episode (``dictionary``, ``setup``,
+    ``negotiation``): a stateful protocol session's initial state and dictionary
+    on its first message (arm F)."""
+    protocol: str | None = None
+    """The protocol version hash an E or F episode used."""
     notes_bytes: dict[str, int] = field(default_factory=dict)
     """Arm D: size of each agent's private notes after the episode. Private memory,
     never transmitted, so not wire bytes; reported for transparency."""
@@ -316,14 +330,19 @@ async def run_episode(
     task: Task | None = None,
     adapters: dict[str, ModelAdapter] | None = None,
     budget_cap: Budget | None = None,
+    session: ProtocolSession | None = None,
 ) -> EpisodeResult:
     """Run one episode. ``task`` defaults to the config family's generator at ``seed``;
     ``adapters`` replace the configured models (replay uses this); ``budget_cap``
-    lowers each agent's budget (a run meter's share of what remains)."""
+    lowers each agent's budget (a run meter's share of what remains); ``session``
+    is the pair's protocol session, required for arms E and F."""
     if arm not in SUPPORTED_ARMS:
         raise NotImplementedError(f"arm {arm} arrives with the evolving-protocol milestones")
+    if (arm in CODEC_ARMS) != (session is not None):
+        raise ValueError("arms E and F, and only they, run with a protocol session")
     task = task or default_task(config, seed)
     family = task.family
+    one_time: dict[str, int] = {}
     if adapters is None:
         adapters = {r: configured_adapter(config, r, seed) for r in ("sender", "receiver")}
     run_id = str(uuid.uuid4())
@@ -375,11 +394,31 @@ async def run_episode(
         payload = args.get("payload")
         if not isinstance(payload, dict):
             return ToolOutcome(json.dumps({"error": "payload must be a JSON object"}))
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if session is not None:
+            try:
+                d = session.send(payload)
+            except CodecFailure as e:
+                return ToolOutcome(json.dumps({"error": f"cannot encode payload: {e.code}"}))
+            sent.append(
+                SentMessage(
+                    0,
+                    raw,
+                    store.put(d.wire),
+                    len(raw.encode()),
+                    len(d.wire),
+                    d.framing_bytes,
+                    codec=session.protocol.label,
+                )
+            )
+            if d.dictionary_bytes:
+                one_time["dictionary"] = d.dictionary_bytes
+            delivered["message"] = d.decoded
+            return ToolOutcome(json.dumps({"delivered": True}), end_turn=True)
         try:
             frame, decoded, cpu, peak = _measured_round_trip(codec, payload)
         except CodecError as e:
             return ToolOutcome(json.dumps({"error": f"cannot encode payload: {e}"}))
-        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         sent.append(
             SentMessage(
                 0,
@@ -424,8 +463,11 @@ async def run_episode(
     sender: Agent | None = None
     sender_result: AgentResult | None = None
     if arm is not Arm.CONTROL:
-        tool = Tool(SEND_PAYLOAD, send_payload) if arm is Arm.C else Tool(SEND, send_message)
+        payload_arm = arm is Arm.C or arm in CODEC_ARMS
+        tool = Tool(SEND_PAYLOAD, send_payload) if payload_arm else Tool(SEND, send_message)
         prompt = sender_prompt(arm, family, config)
+        if session is not None:
+            prompt += f" The protocol expects payloads shaped as: {describe(session.protocol)}."
         tools = [tool]
         if arm is Arm.D:
             prompt, tools = _with_notes(prompt, notes("sender")), [notes_tool("sender"), tool]
@@ -478,6 +520,7 @@ async def run_episode(
         "sender_context": [asdict(m) for m in sender.context] if sender else None,
         "receiver_context": [asdict(m) for m in receiver.context],
         "messages": [asdict(m) for m in sent],
+        "one_time": one_time,
         "rejected": [asdict(r) for r in rejected],
         "action": action,
         "stop": {
@@ -508,6 +551,8 @@ async def run_episode(
         notes_bytes=(
             {r: len(notes(r).encode()) for r in ("sender", "receiver")} if arm is Arm.D else {}
         ),
+        one_time=one_time,
+        protocol=session.protocol.version_hash if session else None,
     )
 
 

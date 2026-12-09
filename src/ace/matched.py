@@ -19,8 +19,10 @@ from typing import Any, Literal
 from ace.accounting import ledger
 from ace.agents import FileMemoryStore
 from ace.budget import RunMeter, Spent
+from ace.codecs.runner import CodecRunner
+from ace.codecs.session import Protocol, ProtocolSession
 from ace.config import Arm, ExperimentConfig, parse_config
-from ace.episode import SUPPORTED_ARMS, EpisodeResult, run_episode
+from ace.episode import CODEC_ARMS, SUPPORTED_ARMS, EpisodeResult, run_episode
 from ace.store import ArtifactStore
 from ace.tasks.splits import SplitTask, build_splits, plan_for
 
@@ -36,12 +38,21 @@ class ArmEntry:
     label: str
     arm: Arm
     config: ExperimentConfig
+    protocol: Protocol | None = None
+    """Arms E and F: the protocol version the arm communicates with."""
 
 
-def entries_for(config: ExperimentConfig, *, c_variants: bool = True) -> list[ArmEntry]:
+def entries_for(
+    config: ExperimentConfig,
+    *,
+    c_variants: bool = True,
+    protocols: dict[Arm, Protocol] | None = None,
+) -> list[ArmEntry]:
     """One entry per configured arm. Arm C, if present, runs both with and without
     compression (on small payloads compression can cost bytes; the strongest fixed
-    baseline must be in the comparison)."""
+    baseline must be in the comparison). Arms E and F take their protocol from
+    ``protocols``."""
+    protocols = protocols or {}
     entries: list[ArmEntry] = []
     for arm in config.arms:
         if arm is Arm.C and c_variants:
@@ -52,7 +63,7 @@ def entries_for(config: ExperimentConfig, *, c_variants: bool = True) -> list[Ar
                 name = config.arm_settings.C.codec + ("+zstd" if compression == "zstd" else "")
                 entries.append(ArmEntry(f"C:{name}", arm, variant))
         else:
-            entries.append(ArmEntry(str(arm), arm, config))
+            entries.append(ArmEntry(str(arm), arm, config, protocols.get(arm)))
     return entries
 
 
@@ -65,6 +76,11 @@ def check_matched(entries: list[ArmEntry]) -> None:
     unsupported = [e.label for e in entries if e.arm not in SUPPORTED_ARMS]
     if unsupported:
         raise MismatchError(f"arms not available yet: {', '.join(unsupported)}")
+    for e in entries:
+        if (e.arm in CODEC_ARMS) != (e.protocol is not None):
+            raise MismatchError(f"arm {e.label}: arms E and F, and only they, need a protocol")
+        if e.arm is Arm.E and e.protocol is not None and e.protocol.stateful:
+            raise MismatchError(f"arm {e.label}: arm E evolves stateless codecs only")
     ref = entries[0]
     ref_data = ref.config.resolved()
     for e in entries[1:]:
@@ -107,7 +123,7 @@ def percentiles(values: list[float]) -> dict[str, float | None]:
 
 
 def outcome_of(label: str, r: EpisodeResult) -> Outcome:
-    bytes_ = ledger(r.messages)
+    bytes_ = ledger(r.messages, **r.one_time)
     calls = [c for a in (r.sender, r.receiver) if a is not None for c in a.completions]
     return Outcome(
         label=label,
@@ -216,7 +232,11 @@ async def run_matched(
     limit: int | None = None,
     on_episode: OnEpisode | None = None,
     experiment_id: str = "matched",
+    runner: CodecRunner | None = None,
 ) -> MatchedResult:
+    """``runner`` runs arm E and F codecs in the sandbox (default: the shared pool).
+    Each E or F arm gets one protocol session per seed, kept across that seed's
+    tasks, so a stateful codec's dictionary is paid once per pair and seed."""
     check_matched(entries)
     if split not in ("train", "validation"):
         raise MismatchError("the final test split is opened only by the evaluator")
@@ -226,7 +246,11 @@ async def run_matched(
     meter = RunMeter(base)
     meter.start()
     worst: Spent | None = None  # the costliest episode so far, to predict the next task
+    sessions: dict[str, ProtocolSession] = {}
     for seed in base.seeds:
+        if any(e.protocol for e in entries):
+            runner = runner or CodecRunner()
+            sessions = {e.label: ProtocolSession(e.protocol, runner) for e in entries if e.protocol}
         for t in tasks:
             if not meter.can_afford(len(entries), worst):
                 break
@@ -242,6 +266,7 @@ async def run_matched(
                     experiment_id=f"{experiment_id}-{_scope(e.label)}-s{seed}",
                     task=t.task,
                     budget_cap=meter.episode_cap(len(entries) - i),
+                    session=sessions.get(e.label),
                 )
                 meter.charge(r)
                 one = Spent(
