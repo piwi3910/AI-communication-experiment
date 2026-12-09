@@ -2,7 +2,17 @@
 
 A research platform that tests whether frozen, off-the-shelf LLM agents can evolve a shared communication protocol through tools: dictionaries, grammars and executable codecs, with no change to model weights. The evolving protocol is the subject of study. The full brief is in [emergent-communication-research.md](emergent-communication-research.md).
 
-Work is in progress. Milestones 1 to 4 are done: baselines, the codec sandbox, the agent tools, and protocol evolution demonstrated with scripted agents. Real-model experiments (milestone 5) are being built; nothing here is a research result yet.
+All seven milestones of the brief are built:
+
+- baselines, the codec sandbox and the agent tools;
+- protocol evolution;
+- real-model runs with Qwen3.6;
+- the REST API, dashboard and reports;
+- population experiments: competing populations (arm G), transfer, an observer agent, generalization and robustness probes, and multi-seed paired comparisons with intervals.
+
+Results so far, with their caveats, are in [docs/research-log.md](docs/research-log.md). Limitations are in [docs/limitations.md](docs/limitations.md). Only one model, Qwen3.6, is available, so no cross-family result exists yet.
+
+The platform runs on the kw cluster: the app at `https://ace.kw.watteel.lab`, plus an `ace-worker` pool that executes queued runs (see [docs/running-experiments.md](docs/running-experiments.md)).
 
 ## Quick start
 

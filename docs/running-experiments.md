@@ -23,6 +23,30 @@ ACE_JOB_DEADLINE=4000 deploy/kw/run-job.sh "$img" \
 
 `run-job.sh` starts a Job with the app's Secret and a `/work` scratch volume, waits for it, and prints its output: the paired report as JSON, with the budget spent and the database experiment id. The Job and its logs are kept for 7 days.
 
+## Queued experiments and variants (the worker pool)
+
+For long experiments, launch them as queued runs instead of a Job. The `ace-worker` Deployment executes one run per arm and seed. A run whose worker dies is requeued and resumes without repeating recorded tasks.
+
+```sh
+T=$(kubectl --context kw -n ace get secret ace-env -o jsonpath='{.data.ACE_ADMIN_TOKEN}' | base64 -d)
+API=https://ace.kw.watteel.lab/api
+# body: {"config": <the YAML as JSON>, "limit": 20}
+curl -sk -H "Authorization: Bearer $T" -H 'Content-Type: application/json' \
+  --data @launch.json "$API/experiments/launch"
+curl -sk -H "Authorization: Bearer $T" "$API/experiments/$ID/progress"
+```
+
+Once the base runs have succeeded, queue variants of them (see [api.md](api.md)):
+
+```sh
+curl -sk -H "Authorization: Bearer $T" -H 'Content-Type: application/json' "$API/experiments/$ID/variants" \
+  --data '{"final_test": true, "limit": 20, "probes": ["version_mismatch", "corrupt:0.05"],
+           "observer_examples": 5, "transfer": [["qwen", "qwen"]]}'
+curl -sk -H "Authorization: Bearer $T" "$API/experiments/$ID/report.md"
+```
+
+The final test freezes the base runs, so queue it only when they are final. The dashboard (`/ui`) shows the same progress live.
+
 ## Locally
 
 ```sh
