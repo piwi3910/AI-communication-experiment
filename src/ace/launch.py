@@ -738,6 +738,17 @@ def onboarding_bytes(s: Session, experiment_id: uuid.UUID, protocol: Any) -> int
     return len(protocol.source.encode()) + len(text.encode()) + len(protocol.dictionary)
 
 
+def _planned(plan: dict[str, Any]) -> int:
+    """How many episodes a run will record: its tasks, capped by its limit; an
+    observer's first ``examples`` messages teach it and are not tested."""
+    n = len(plan["tasks"])
+    if plan.get("limit") is not None:
+        n = min(n, int(plan["limit"]))
+    if plan.get("variant") == "observer":
+        n = max(0, n - int(plan.get("examples") or 0))
+    return n
+
+
 def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     """One row per run: status, episodes done of planned, latest generation."""
     runs = list(
@@ -764,7 +775,7 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     )
     out = []
     for r in runs:
-        planned = len(r.plan["tasks"]) if r.plan else None
+        planned = _planned(r.plan) if r.plan else None
         out.append(
             {
                 "id": str(r.id),
