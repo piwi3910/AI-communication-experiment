@@ -17,7 +17,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ace.codecs.runner import CaseResult, CodecFailure, CodecRunner, RoundTripReport, canonical
+from ace.codecs.runner import (
+    CaseResult,
+    CodecFailure,
+    CodecRunner,
+    RoundTripReport,
+    canonical,
+    first_difference,
+)
 from ace.codecs.validation import is_stateful
 from ace.mcp.tools import frame
 
@@ -140,7 +147,9 @@ def stateful_round_trip(
         if a.wire != b.wire:
             cases.append(CaseResult(False, "E_NONDETERMINISTIC", "encodings differ", raw, size))
         elif canonical(a.decoded) != canonical(payload):
-            cases.append(CaseResult(False, "E_ROUNDTRIP", "decoded payload differs", raw, size))
+            cases.append(
+                CaseResult(False, "E_ROUNDTRIP", first_difference(payload, a.decoded), raw, size)
+            )
         else:
             cases.append(CaseResult(True, raw_bytes=raw, encoded_bytes=size))
     return RoundTripReport(None, "", cases, fuel, time.perf_counter() - started)

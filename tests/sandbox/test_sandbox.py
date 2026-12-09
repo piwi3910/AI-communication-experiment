@@ -147,3 +147,14 @@ def test_source_that_fails_validation_never_reaches_the_sandbox() -> None:
     runner = CodecRunner(Refusing())
     result = runner.call("import os\nABI_VERSION = 1\n", [{"op": "encode", "payload": {}}])
     assert result.error == "E_VALIDATION" and "os" in result.message
+
+
+def test_round_trip_failures_say_why(pool: SandboxPool) -> None:
+    lossy = codec("import json\ndef encode(payload):\n    return b'{}'")
+    lossy = lossy.replace("    return {}\n", "    return json.loads(data)\n")
+    broken = codec("def encode(payload):\n    raise ValueError('no room for ' + str(len(payload)))")
+    runner = CodecRunner(pool)
+    (case,) = runner.round_trip(lossy, [{"k": 1}]).cases
+    assert (case.error, case.message) == ("E_ROUNDTRIP", "payload.k is missing after decode")
+    (case,) = runner.round_trip(broken, [{"k": 1}]).cases
+    assert case.error == "E_ENCODE" and "no room for 1" in case.message

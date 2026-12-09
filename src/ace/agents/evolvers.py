@@ -116,6 +116,12 @@ NEGOTIATE = ToolSpec(
 )
 
 
+def _final(result: Any) -> str:
+    """The agent's last words (for diagnosing a round that did nothing)."""
+    msg = result.final_message
+    return (msg.content or "")[:400] if msg is not None else ""
+
+
 class _Loop:
     """One event loop for an agent's whole life. A model client's connections are
     bound to the loop they were opened in, so a fresh ``asyncio.run`` per round
@@ -206,6 +212,7 @@ class LLMProposer:
                 "stop": str(result.stop_reason),
                 "tokens": result.tokens_used,
                 "tool_calls": [c.name for c in result.tool_calls],
+                "final": _final(result),
                 "proposed": proposed,
                 "requested": requested,
             }
@@ -219,7 +226,10 @@ class LLMProposer:
             "the wire is counted; accuracy must not drop, so the codec must be lossless. "
             "Each round you may propose a better codec, test it, fix it, and request "
             "promotion of one passing candidate. An independent evaluator decides; you "
-            "cannot activate anything yourself.\n\n"
+            "cannot activate anything yourself. Work only through tool calls: a reply "
+            "without a tool call ends your round. When a test fails, read each case's "
+            "error and message, then propose a fixed version with the failing one as "
+            "parent_version.\n\n"
             f"{abi}\n\n{RULES}"
         )
 
@@ -321,5 +331,6 @@ class LLMPeer:
                 "stop": str(result.stop_reason),
                 "tokens": result.tokens_used,
                 "decided": decided,
+                "final": _final(result),
             }
         )
