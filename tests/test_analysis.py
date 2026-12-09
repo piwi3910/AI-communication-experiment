@@ -110,3 +110,15 @@ def test_reports_show_bytes_and_tokens_per_success_amortized_cost_and_percentile
     ):
         assert heading in text
     assert "| B | 4 | 0.75 |" in text
+
+
+def test_labels_with_colons_survive() -> None:
+    run = m.Run(idempotency_key="e:C:msgpack+zstd:3", arm="C")
+    assert analysis.label_of(run) == "C:msgpack+zstd"
+    assert analysis.label_of(m.Run(idempotency_key="other", arm="A")) == "A"
+
+
+def test_per_success_figures_say_why_they_are_absent() -> None:
+    rows = [dict(r, success=False, accuracy=0.2) for r in ROWS if r["label"] == "A"]
+    text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows))
+    assert "n/a (no successes)" in text
