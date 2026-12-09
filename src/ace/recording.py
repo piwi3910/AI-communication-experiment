@@ -22,7 +22,9 @@ from ace.config import ExperimentConfig, new_experiment, new_run
 from ace.db import models as m
 from ace.episode import EpisodeResult
 from ace.models import Usage
+from ace.repro import repro_metadata
 from ace.store import ArtifactStore
+from ace.tasks.splits import SplitTask
 
 
 def _agent_tokens(result: EpisodeResult) -> dict[str, dict[str, Any]]:
@@ -193,7 +195,7 @@ class Recorder:
         self,
         result: EpisodeResult,
         *,
-        split: str = "train",
+        split_task: SplitTask | None = None,
         run_id: uuid.UUID | None = None,
         config: ExperimentConfig | None = None,
         label: str | None = None,
@@ -201,11 +203,17 @@ class Recorder:
         """Write one episode; returns the run it belongs to. ``config`` and ``label``
         name an arm variant (e.g. arm C with another codec) that gets its own run,
         stamped with the variant's config hash."""
-        run_id, agents = self._run(result, run_id, config or self.config, label or str(result.arm))
-        task_id = self._task(result, split)
-        _write_episode(
-            self.session, self.store, config or self.config, result, run_id, task_id, agents
+        config = config or self.config
+        run_id, agents = self._run(result, run_id, config, label or str(result.arm))
+        # A task outside any split plan (a single ad-hoc episode) is stored as training.
+        task_id = self._task(result, split_task.split if split_task else "train")
+        repro = repro_metadata(
+            config,
+            result,
+            split=split_task.split if split_task else None,
+            held_out=split_task.held_out if split_task else None,
         )
+        _write_episode(self.session, self.store, config, result, run_id, task_id, agents, repro)
         return run_id
 
 
@@ -293,6 +301,7 @@ def _write_episode(
     run_id: uuid.UUID,
     task_id: uuid.UUID,
     agents: dict[str, m.Agent],
+    repro: dict[str, Any],
 ) -> None:
     _artifact(session, store, result.trace_hash, "application/json")
     for s in result.messages:
@@ -306,6 +315,7 @@ def _write_episode(
             run_id=run_id,
             task_id=task_id,
             action=result.action,
+            repro=repro,
             trace_artifact_hash=result.trace_hash,
         )
     )
