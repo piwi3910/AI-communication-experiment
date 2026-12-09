@@ -44,6 +44,8 @@ uv run ace check examples/baseline-qwen.yaml
 
 `ace check` confirms, for each configured model, that its key variable is set, that the gateway answers `GET /models` and lists the model, and that a one-line completion comes back, with its latency. It exits non-zero on any failure and names the stage that failed. `ace run` and `ace matched` run the same check first and refuse to start if it fails (`--skip-check` bypasses it). On kw the key comes from the Secret `ace-env`.
 
+For real-model runs (budgets, the kw Job runner, what gets recorded), see [docs/running-experiments.md](docs/running-experiments.md).
+
 ## Matched baselines
 
 `uv run ace matched examples/mock-baselines.yaml` runs every configured arm (control, A, B, and C with and without compression) on the same validation tasks and seeds, pairs the results per task, and writes `outcomes.jsonl` and `report.json` under `.ace/matched/`. With the mock model the report is marked `synthetic`. A matched run refuses to start if the arms differ in tasks, models, budgets or seeds.

@@ -43,3 +43,25 @@ Scripted agents, not models, drove three generations of the record-1 family thro
 - **Generation 2.** A codec using `open` was quarantined at proposal. A codec reading a would-be answers file through `io.open` failed in the sandbox, scored 0 and was rejected.
 
 The loop then stopped on its plateau limit, and every generation replays exactly from its stored measurements.
+
+## 2026-12-09: first bounded real-model matched run (ACE-59)
+
+This is a real run, not synthetic. Qwen3.6 (`qwen3-6-35b-a3b`, served as `nvidia/Qwen3.6-35B-A3B-NVFP4`) played both roles through the fastllm gateway, at temperature 0. The run was a kw Job executing `ace matched examples/qwen-matched-m5.yaml --limit 10` from image `9ea29b4`: referential family, seed 1, the first 10 validation tasks, and five arm entries, for 50 episodes. It is recorded as experiment `5a5fffce-ee7d-4c67-af0e-b2a4e8d795b8`, and the evaluator scored every episode.
+
+| Arm              | Accuracy | Mean wire bytes (framing included) | Episode p50 latency |
+| ---------------- | -------- | ---------------------------------- | ------------------- |
+| control          | 0.2      | 0                                  | 4.3 s               |
+| A (English)      | 1.0      | 73.8                               | 4.1 s               |
+| B (≤ 48 bytes)   | 1.0      | 49.8                               | 5.5 s               |
+| C msgpack        | 1.0      | 56.4                               | 5.5 s               |
+| C msgpack + zstd | 1.0      | 65.4                               | 2.6 s               |
+
+- **Budget.** The run spent 74,010 of 400,000 tokens and 259 of 3,600 seconds, and did not stop early. All token counts are provider-reported (270 metrics). Reasoning tokens are a large share: about 31,600 of 34,800 output tokens.
+- **Cost.** Missing: the gateway publishes no list price, so none is configured.
+
+**Reading it carefully:**
+
+- With 10 tasks and one seed, this shows the pipeline works end to end with a real model. It is not evidence of anything.
+- The control arm sits at chance level (0.2, with 4 candidates per task), as it should.
+- Every communicating arm solved every task, so on this family accuracy does not separate the arms. Bytes do: concise English under a 48-byte cap beat fixed MessagePack. As in the codec-level measurement, zstd made small payloads bigger.
+- The referential task is too easy to discriminate between protocols. Arms D to F will need the record family, or harder referential settings with more candidates and shared attributes.
