@@ -157,7 +157,9 @@ class Recorder:
             run.idempotency_key = f"{experiment_id}:{label}:{result.seed}"
             run.status = "succeeded"
             self.session.add(run)
-            population = m.Population(id=uuid.uuid4(), experiment_id=experiment_id, name="default")
+            population = m.Population(
+                id=uuid.uuid4(), experiment_id=experiment_id, name=f"{label}/seed-{result.seed}"
+            )
             self.session.add(population)
             self.session.flush()
             agents = {
