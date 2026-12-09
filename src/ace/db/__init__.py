@@ -17,3 +17,8 @@ def database_url() -> str:
             "e.g. postgresql+psycopg://ace:PASSWORD@localhost:5432/ace"
         )
     return url
+
+
+def evaluator_database_url() -> str | None:
+    """The evaluator's own connection (role ``ace_evaluator``), if configured."""
+    return os.environ.get("ACE_EVALUATOR_DATABASE_URL") or None

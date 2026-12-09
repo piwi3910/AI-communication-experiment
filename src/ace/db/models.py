@@ -205,7 +205,8 @@ class Episode(Base):
     protocol_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("protocol_versions.id")
     )
-    success: Mapped[bool | None] = mapped_column(Boolean)
+    action: Mapped[dict[str, Any] | None]
+    """What the receiver did (its choice or reconstruction). The evaluator scores it."""
     trace_artifact_hash: Mapped[str | None] = _artifact(nullable=True)
     started_at: Mapped[datetime] = _created()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -282,6 +283,23 @@ class Evaluation(Base):
     accuracy: Mapped[float | None] = mapped_column(Double)
     decision: Mapped[str] = mapped_column(String(16), server_default="pending")
     details: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _created()
+
+
+class Score(Base):
+    """The evaluator's score for one episode. Only the evaluator role may write it
+    (enforced by a trigger, see migration c4e8a1f6d3b2)."""
+
+    __tablename__ = "scores"
+    __table_args__ = (
+        CheckConstraint("accuracy >= 0 AND accuracy <= 1", name="accuracy_is_a_fraction"),
+    )
+
+    episode_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("episodes.id"), primary_key=True)
+    success: Mapped[bool] = mapped_column(Boolean)
+    accuracy: Mapped[float] = mapped_column(Double)
+    fields: Mapped[dict[str, Any]]
+    scorer: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = _created()
 
 

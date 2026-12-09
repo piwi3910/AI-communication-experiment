@@ -59,18 +59,26 @@ def _run(args: argparse.Namespace) -> int:
         )
     )
     local = write_local(result, args.out)
-    recorded = {"local": str(local), "database": None}
+    recorded: dict[str, str | None] = {"local": str(local), "database": None}
     if os.environ.get("ACE_DATABASE_URL") and not args.no_db:
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
 
-        from ace.db import database_url
+        from ace.db import database_url, evaluator_database_url
+        from ace.evaluator.service import score_episode
 
         engine = create_engine(database_url())
         with Session(engine) as session, session.begin():
             persist(session, config, result, store)
         engine.dispose()
         recorded["database"] = f"run {result.run_id}"
+        recorded["score"] = "unscored: ACE_EVALUATOR_DATABASE_URL is not set"
+        if url := evaluator_database_url():
+            evaluator = create_engine(url)
+            with Session(evaluator) as session, session.begin():
+                score_episode(session, uuid.UUID(result.episode_id))
+            evaluator.dispose()
+            recorded["score"] = "scored by the evaluator"
     print(json.dumps(summary(result) | {"recorded": recorded}, indent=2))
     return 0 if result.success else 1
 
