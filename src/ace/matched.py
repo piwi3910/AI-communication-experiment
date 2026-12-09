@@ -238,7 +238,8 @@ async def run_matched(
                     seed=seed,
                     store=store,
                     memory=memory,
-                    experiment_id=f"{experiment_id}-{_scope(e.label)}",
+                    # memory (arm D notes) belongs to one pair in one seed
+                    experiment_id=f"{experiment_id}-{_scope(e.label)}-s{seed}",
                     task=t.task,
                     budget_cap=meter.episode_cap(len(entries) - i),
                 )

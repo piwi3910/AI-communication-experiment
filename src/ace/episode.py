@@ -34,7 +34,8 @@ from ace.store import ArtifactStore
 from ace.tasks import RecordGenerator, ReferentialGenerator, Task
 
 ENVELOPE_VERSION = 1
-SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C)
+SUPPORTED_ARMS = (Arm.CONTROL, Arm.A, Arm.B, Arm.C, Arm.D)
+MAX_NOTES_BYTES = 2048
 
 SEND = ToolSpec(
     "send_message",
@@ -46,6 +47,13 @@ SEND_PAYLOAD = ToolSpec(
     "Send a JSON object to the receiver. It is encoded with a fixed codec and is the "
     "only thing they will see from you.",
     {"type": "object", "properties": {"payload": {"type": "object"}}, "required": ["payload"]},
+)
+NOTES = ToolSpec(
+    "update_notes",
+    "Replace your private notes. They persist across rounds with the same partner and "
+    "are shown to you at the start of each round. Nobody else can read them. At most "
+    f"{2048} bytes.",
+    {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
 )
 CHOOSE = ToolSpec(
     "choose",
@@ -85,7 +93,19 @@ def sender_prompt(arm: Arm, family: str, config: ExperimentConfig) -> str:
         )
     if arm is Arm.C:
         return f"{base}, by calling send_payload exactly once with a JSON object."
+    if arm is Arm.D:
+        return (
+            f"{base}, by calling send_message exactly once. You play many rounds with the "
+            "same receiver, and every byte you send is counted: develop shorthand. The "
+            "receiver only knows conventions you have actually sent it in earlier rounds; "
+            "you cannot share anything except through messages. Keep track of your "
+            "conventions with update_notes before you send."
+        )
     raise ValueError(f"arm {arm} has no sender")
+
+
+def _with_notes(prompt: str, notes: str) -> str:
+    return f"{prompt}\n\nYour notes from earlier rounds:\n{notes or '(none yet)'}"
 
 
 def receiver_prompt(arm: Arm, family: str) -> str:
@@ -93,6 +113,14 @@ def receiver_prompt(arm: Arm, family: str) -> str:
         return (
             "You are the receiver in a communication game. There is no message for you. "
             f"{_ACT[family]} you judge most likely."
+        )
+    if arm is Arm.D:
+        return (
+            "You are the receiver in a communication game, playing many rounds with the "
+            "same sender, who may use shorthand it explained in earlier rounds. You see "
+            "your view of the task and what the sender sent (`message`). Record any "
+            "conventions you learn with update_notes, then "
+            f"{_ACT[family][0].lower()}{_ACT[family][1:]} the message describes."
         )
     return (
         "You are the receiver in a communication game. You see your view of the task and "
@@ -143,6 +171,9 @@ class EpisodeResult:
     seconds: float
     trace_hash: str
     agent_models: dict[str, str] = field(default_factory=dict)
+    notes_bytes: dict[str, int] = field(default_factory=dict)
+    """Arm D: size of each agent's private notes after the episode. Private memory,
+    never transmitted, so not wire bytes; reported for transparency."""
 
     @property
     def success(self) -> bool:
@@ -198,8 +229,25 @@ def _parse_record_text(text: str) -> dict[str, Any]:
     return out
 
 
+def _rounds(system: str | None) -> int:
+    """The mock's round counter, kept in its own notes (arm D)."""
+    tail = (system or "").rsplit("rounds=", 1)
+    return int(tail[1].split()[0]) if len(tail) == 2 else 0
+
+
+def _mock_notes(messages: list[ChatMessage], tools: list[ToolSpec]) -> ChatMessage | None:
+    """Arm D: the mock updates its notes once per round, before acting."""
+    if tools[0].name != "update_notes" or any(m.role == "tool" for m in messages):
+        return None
+    text = f"rounds={_rounds(messages[0].content) + 1}"
+    return ChatMessage("assistant", None, (ToolCall("n1", "update_notes", {"text": text}),))
+
+
 def _mock_sender(messages: list[ChatMessage], tools: list[ToolSpec], _seed: int) -> ChatMessage:
-    tool_turns = [m for m in messages if m.role == "tool"]
+    if (noted := _mock_notes(messages, tools)) is not None:
+        return noted
+    tools = [t for t in tools if t.name != "update_notes"]
+    tool_turns = [m for m in messages if m.role == "tool" and "saved" not in (m.content or "")]
     if tool_turns and "error" not in json.loads(tool_turns[-1].content or "{}"):
         return ChatMessage("assistant", "sent")
     view = json.loads(messages[1].content or "{}")
@@ -214,8 +262,10 @@ def _mock_sender(messages: list[ChatMessage], tools: list[ToolSpec], _seed: int)
     return ChatMessage("assistant", None, (call,))
 
 
-def _mock_receiver(messages: list[ChatMessage], _tools: list[ToolSpec], seed: int) -> ChatMessage:
-    if any(m.role == "tool" for m in messages):
+def _mock_receiver(messages: list[ChatMessage], tools: list[ToolSpec], seed: int) -> ChatMessage:
+    if (noted := _mock_notes(messages, tools)) is not None:
+        return noted
+    if any(m.role == "tool" and "saved" not in (m.content or "") for m in messages):
         return ChatMessage("assistant", "done")
     view = json.loads(messages[1].content or "{}")
     message = view.get("message")
@@ -355,29 +405,51 @@ async def run_episode(
         action["record"] = record if isinstance(record, dict) else None
         return ToolOutcome(json.dumps({"recorded": True}), end_turn=True)
 
+    memories = {role: memory.for_agent(experiment_id, role) for role in ("sender", "receiver")}
+
+    def notes_tool(role: str) -> Tool:
+        async def update(args: dict[str, Any]) -> ToolOutcome:
+            text = str(args.get("text", ""))
+            if len(text.encode()) > MAX_NOTES_BYTES:
+                return ToolOutcome(json.dumps({"error": f"notes exceed {MAX_NOTES_BYTES} bytes"}))
+            memories[role].set("notes", text)
+            return ToolOutcome(json.dumps({"saved": True}))
+
+        return Tool(NOTES, update)
+
+    def notes(role: str) -> str:
+        return str(memories[role].get("notes", ""))
+
     started = time.monotonic()
     sender: Agent | None = None
     sender_result: AgentResult | None = None
     if arm is not Arm.CONTROL:
         tool = Tool(SEND_PAYLOAD, send_payload) if arm is Arm.C else Tool(SEND, send_message)
+        prompt = sender_prompt(arm, family, config)
+        tools = [tool]
+        if arm is Arm.D:
+            prompt, tools = _with_notes(prompt, notes("sender")), [notes_tool("sender"), tool]
         sender = Agent(
             name="sender",
-            system_prompt=sender_prompt(arm, family, config),
+            system_prompt=prompt,
             adapter=adapters["sender"],
-            tools=[tool],
-            memory=memory.for_agent(experiment_id, "sender"),
+            tools=tools,
+            memory=memories["sender"],
             budget=half,
             seed=seed,
         )
         sender_result = await sender.run(json.dumps(task.sender_view))
 
     act = Tool(CHOOSE, choose) if family == "referential" else Tool(SUBMIT_RECORD, submit_record)
+    r_prompt, r_tools = receiver_prompt(arm, family), [act]
+    if arm is Arm.D:
+        r_prompt, r_tools = _with_notes(r_prompt, notes("receiver")), [notes_tool("receiver"), act]
     receiver = Agent(
         name="receiver",
-        system_prompt=receiver_prompt(arm, family),
+        system_prompt=r_prompt,
         adapter=adapters["receiver"],
-        tools=[act],
-        memory=memory.for_agent(experiment_id, "receiver"),
+        tools=r_tools,
+        memory=memories["receiver"],
         budget=half,
         seed=seed,
     )
@@ -433,6 +505,9 @@ async def run_episode(
             **({"sender": config.models[config.roles.sender].model} if sender else {}),
             "receiver": config.models[config.roles.receiver].model,
         },
+        notes_bytes=(
+            {r: len(notes(r).encode()) for r in ("sender", "receiver")} if arm is Arm.D else {}
+        ),
     )
 
 
