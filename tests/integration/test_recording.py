@@ -177,7 +177,7 @@ async def test_every_recorded_episode_carries_complete_repro_metadata(
         session.flush()
         keys = conn.execute(text("select jsonb_object_keys(repro) from episodes")).scalars()
         assert {"config_hash", "models", "seeds", "hardware", "protocol", "task"} <= set(keys)
-    with conn.begin_nested(), pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError), conn.begin_nested():
         conn.execute(
             text(
                 "insert into episodes (id, run_id, task_id) "
