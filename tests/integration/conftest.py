@@ -1,0 +1,43 @@
+"""Fixtures for tests against a real PostgreSQL at ACE_TEST_DATABASE_URL."""
+
+import os
+import uuid
+from collections.abc import Iterator
+
+import pytest
+from alembic.config import Config
+from sqlalchemy import Connection, Engine, create_engine, text
+
+URL = os.environ.get("ACE_TEST_DATABASE_URL")
+
+
+@pytest.fixture(scope="session")
+def engine() -> Iterator[Engine]:
+    # One engine for the whole run: connections stay pooled instead of closing
+    # after each test, which also keeps a kubectl port-forward alive.
+    if not URL:
+        pytest.skip("ACE_TEST_DATABASE_URL is not set")
+    engine = create_engine(URL)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def scratch_schema(engine: Engine) -> Iterator[tuple[Connection, str]]:
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    with engine.connect() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        conn.commit()
+        try:
+            yield conn, schema
+        finally:
+            conn.rollback()
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            conn.commit()
+
+
+def _alembic(conn: Connection, schema: str) -> Config:
+    config = Config("alembic.ini")
+    config.attributes["connection"] = conn
+    config.attributes["schema"] = schema
+    return config

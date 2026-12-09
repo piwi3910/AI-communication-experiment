@@ -1,0 +1,197 @@
+"""Recording an episode: always to a local run directory, and to PostgreSQL when a
+database is configured.
+
+The local record is enough to inspect a mock run on a fresh checkout. The database
+record is the experiment's system of record: experiment and run (with the config
+hash), agents, task and its separately stored answer, episode, messages, artifacts
+and metrics, written in one transaction.
+"""
+
+import json
+import uuid
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from ace.config import ExperimentConfig, new_experiment, new_run
+from ace.db import models as m
+from ace.episode import EpisodeResult
+from ace.models import Usage
+from ace.store import ArtifactStore
+
+
+def _agent_tokens(result: EpisodeResult) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for role, agent in (("sender", result.sender), ("receiver", result.receiver)):
+        usages = [c.usage for c in agent.completions]
+        out[role] = {
+            "calls": len(usages),
+            "provenance": sorted({u.provenance for u in usages}),
+            "input_tokens": _sum(usages, "input_tokens"),
+            "output_tokens": _sum(usages, "output_tokens"),
+            "reasoning_tokens": _sum(usages, "reasoning_tokens"),
+            "stop_reason": str(agent.stop_reason),
+        }
+    return out
+
+
+def _sum(usages: list[Usage], attr: str) -> int | None:
+    values = [getattr(u, attr) for u in usages]
+    return None if not values or any(v is None for v in values) else sum(values)
+
+
+def summary(result: EpisodeResult) -> dict[str, Any]:
+    return {
+        "episode_id": result.episode_id,
+        "run_id": result.run_id,
+        "arm": str(result.arm),
+        "seed": result.seed,
+        "config_hash": result.config_hash,
+        "task_id": result.task.id,
+        "success": result.success,
+        "choice": result.choice,
+        "messages": [
+            {
+                "seq": s.seq,
+                "text": s.text,
+                "payload_hash": s.payload_hash,
+                "raw_bytes": s.raw_bytes,
+                "wire_bytes": s.wire_bytes,
+            }
+            for s in result.messages
+        ],
+        "tokens": _agent_tokens(result),
+        "seconds": round(result.seconds, 3),
+        "trace_hash": result.trace_hash,
+    }
+
+
+def write_local(result: EpisodeResult, root: Path) -> Path:
+    path = root / "runs" / result.run_id / "episode.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = summary(result) | {"answer": result.task.answer}
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def _artifact(session: Session, store: ArtifactStore, digest: str, media_type: str) -> None:
+    size = len(store.get(digest))
+    session.execute(
+        insert(m.Artifact)
+        .values(hash=digest, size_bytes=size, media_type=media_type)
+        .on_conflict_do_nothing(index_elements=["hash"])
+    )
+
+
+def _metric(
+    run_id: uuid.UUID,
+    episode_id: uuid.UUID,
+    name: str,
+    value: float | None,
+    unit: str,
+    provenance: str,
+    message_id: uuid.UUID | None = None,
+) -> m.Metric:
+    if value is None:
+        provenance = "missing"
+    return m.Metric(
+        run_id=run_id,
+        episode_id=episode_id,
+        message_id=message_id,
+        name=name,
+        value=value,
+        unit=unit,
+        provenance=provenance,
+    )
+
+
+def persist(
+    session: Session, config: ExperimentConfig, result: EpisodeResult, store: ArtifactStore
+) -> None:
+    """Write the whole episode in the caller's transaction."""
+    experiment = new_experiment(config)
+    experiment.id = uuid.uuid4()
+    session.add(experiment)
+    # No ORM relationships are declared, so the unit of work cannot order inserts
+    # across tables: flush each level before the rows that reference it.
+    session.flush()
+    run_id = uuid.UUID(result.run_id)
+    run = new_run(experiment, config, result.arm, result.seed)
+    run.id = run_id
+    run.idempotency_key = f"cli:{result.run_id}"
+    run.status = "succeeded"
+    session.add(run)
+    population = m.Population(id=uuid.uuid4(), experiment_id=experiment.id, name="default")
+    session.add(population)
+    session.flush()
+    agents = {
+        role: m.Agent(id=uuid.uuid4(), population_id=population.id, role=role, model=model)
+        for role, model in result.agent_models.items()
+    }
+    session.add_all(agents.values())
+    task = m.Task(
+        id=uuid.uuid4(),
+        family="referential",
+        generator_version="m1-referential-1",
+        seed=result.seed,
+        split="train",
+        sender_view=result.task.sender_view,
+        receiver_view=result.task.receiver_view,
+    )
+    session.add(task)
+    session.flush()
+    session.add(m.TaskAnswer(task_id=task.id, answer=result.task.answer))
+
+    _artifact(session, store, result.trace_hash, "application/json")
+    for s in result.messages:
+        _artifact(session, store, s.payload_hash, "text/plain; charset=utf-8")
+
+    episode_id = uuid.UUID(result.episode_id)
+    session.add(
+        m.Episode(
+            id=episode_id,
+            run_id=run_id,
+            task_id=task.id,
+            success=result.success,
+            trace_artifact_hash=result.trace_hash,
+        )
+    )
+    session.flush()
+
+    metrics: list[m.Metric] = []
+    for s in result.messages:
+        message = m.Message(
+            id=uuid.uuid4(),
+            episode_id=episode_id,
+            seq=s.seq,
+            sender_agent_id=agents["sender"].id,
+            recipient_agent_id=agents["receiver"].id,
+            payload_artifact_hash=s.payload_hash,
+            raw_bytes=s.raw_bytes,
+            wire_bytes=s.wire_bytes,
+        )
+        session.add(message)
+        metrics += [
+            _metric(run_id, episode_id, "raw_bytes", s.raw_bytes, "bytes", "measured", message.id),
+            _metric(
+                run_id, episode_id, "wire_bytes", s.wire_bytes, "bytes", "measured", message.id
+            ),
+        ]
+    session.flush()
+
+    for role, t in _agent_tokens(result).items():
+        provenance = t["provenance"][0] if len(t["provenance"]) == 1 else "estimated"
+        for kind in ("input_tokens", "output_tokens", "reasoning_tokens"):
+            metrics.append(
+                _metric(run_id, episode_id, f"{role}.{kind}", t[kind], "tokens", provenance)
+            )
+    metrics.append(
+        _metric(run_id, episode_id, "episode_seconds", result.seconds, "seconds", "measured")
+    )
+    metrics.append(
+        _metric(run_id, episode_id, "success", float(result.success), "bool", "measured")
+    )
+    session.add_all(metrics)
+    session.flush()

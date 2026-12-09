@@ -2,7 +2,7 @@
 
 A research platform that tests whether frozen, off-the-shelf LLM agents can evolve a shared communication protocol through tools: dictionaries, grammars and executable codecs, with no change to model weights. The evolving protocol is the subject of study. The full brief is in [emergent-communication-research.md](emergent-communication-research.md).
 
-Work is in progress: milestone 1, the scaffold, is being built. Nothing here produces research results yet.
+Work is in progress: milestone 1, the scaffold, is being built. A single episode runs end to end, but nothing here produces research results yet.
 
 ## Quick start
 
@@ -11,7 +11,17 @@ Requires [uv](https://docs.astral.sh/uv/). It installs Python 3.13 if needed.
 ```sh
 make setup   # uv sync: create .venv and install everything
 make check   # lint (ruff, mypy) and test (pytest)
-uv run ace --version
+uv run ace run examples/mock-episode.yaml
+```
+
+The last command runs one sender/receiver episode with the deterministic mock model and prints its result as JSON: whether the receiver chose the target, the message with its raw and wire bytes, and token counts marked as estimates. It needs no network or database. The record is written under `.ace/runs/`.
+
+To run the same episode with Qwen3.6 through the fastllm gateway, and to record it in PostgreSQL as well:
+
+```sh
+export FASTLLM_API_KEY="$(security find-generic-password -s fastllm -a ai-communication-experiment -w)"
+export ACE_DATABASE_URL=postgresql+psycopg://ace:PASSWORD@127.0.0.1:15432/ace?gssencmode=disable  # via kubectl port-forward
+uv run ace run examples/baseline-qwen.yaml
 ```
 
 ## Development

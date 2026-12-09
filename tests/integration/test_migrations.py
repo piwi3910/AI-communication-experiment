@@ -4,53 +4,16 @@ Runs when ACE_TEST_DATABASE_URL is set; skipped otherwise, so the unit suite nee
 no database.
 """
 
-import os
-import uuid
-from collections.abc import Iterator
-
 import pytest
 from alembic import command
-from alembic.config import Config
-from sqlalchemy import Connection, Engine, create_engine, inspect, text
+from sqlalchemy import Connection, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from ace.db.models import Base
 
+from .conftest import _alembic
+
 pytestmark = pytest.mark.integration
-
-URL = os.environ.get("ACE_TEST_DATABASE_URL")
-
-
-@pytest.fixture(scope="session")
-def engine() -> Iterator[Engine]:
-    # One engine for the whole run: connections stay pooled instead of closing
-    # after each test, which also keeps a kubectl port-forward alive.
-    if not URL:
-        pytest.skip("ACE_TEST_DATABASE_URL is not set")
-    engine = create_engine(URL)
-    yield engine
-    engine.dispose()
-
-
-@pytest.fixture
-def scratch_schema(engine: Engine) -> Iterator[tuple[Connection, str]]:
-    schema = f"test_{uuid.uuid4().hex[:12]}"
-    with engine.connect() as conn:
-        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-        conn.commit()
-        try:
-            yield conn, schema
-        finally:
-            conn.rollback()
-            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-            conn.commit()
-
-
-def _alembic(conn: Connection, schema: str) -> Config:
-    config = Config("alembic.ini")
-    config.attributes["connection"] = conn
-    config.attributes["schema"] = schema
-    return config
 
 
 def _tables(conn: Connection, schema: str) -> set[str]:
