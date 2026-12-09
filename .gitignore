@@ -1,0 +1,6 @@
+
+# Local AI coding hosts (procoder init); .procoder/ stays trackable.
+/.claude/
+.procoder/state/
+.procoder/index/
+.lycheecache
