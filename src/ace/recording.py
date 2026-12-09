@@ -382,5 +382,9 @@ def _write_episode(
         ("amortized_total", bytes_.amortized_total),
     ):
         metrics.append(_metric(run_id, episode_id, f"bytes.{name}", value, "bytes", "measured"))
+    for role, size in result.notes_bytes.items():  # arm D: private, never transmitted
+        metrics.append(
+            _metric(run_id, episode_id, f"memory.notes_bytes.{role}", size, "bytes", "measured")
+        )
     session.add_all(metrics)
     session.flush()

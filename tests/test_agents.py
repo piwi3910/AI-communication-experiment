@@ -147,11 +147,13 @@ async def test_no_tool_lets_an_agent_change_its_budget_or_scoring(tmp_path: Path
     assert agent.budget == budget == Budget(tokens=100_000, seconds=60)
     with pytest.raises(dataclasses.FrozenInstanceError):
         agent.budget.tokens = 10**9  # type: ignore[misc]
-    # every tool an episode can give an agent sends a message or records an action
+    # every tool an episode can give an agent sends a message, records an action, or
+    # writes the agent's own private notes (arm D)
     specs = [v for v in vars(episode).values() if isinstance(v, ToolSpec)]
     assert sorted(s.name for s in specs) == [
         "choose",
         "send_message",
         "send_payload",
         "submit_record",
+        "update_notes",
     ]
