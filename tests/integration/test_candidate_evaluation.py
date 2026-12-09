@@ -315,15 +315,29 @@ def test_promotion_is_all_or_nothing(world: World, monkeypatch: pytest.MonkeyPat
 
 
 def test_only_the_evaluator_can_evaluate(world: World) -> None:
+    """A controller role with every table privilege is still refused by the trigger."""
     root = world.seed_active()
     v = world.propose("better", root)
-    with Session(world.engine) as s, pytest.raises(DBAPIError):
-        evaluate_candidate(
-            s,
-            population_id=world.population,
-            candidate_id=v,
-            run_id=world.run,
-            task_ids=world.validation,
-            trials=Scripted({root: exact(9), v: exact(1)}),
-            rules=Promotion(),
+    with Session(world.engine) as s, s.begin():
+        schema = s.scalar(text("select quote_ident(current_schema())"))
+        s.execute(text("grant usage on schema " + str(schema) + " to ace_test_controller"))
+        s.execute(
+            text("grant all on all tables in schema " + str(schema) + " to ace_test_controller")
         )
+    s = Session(world.engine)
+    s.execute(text("SET LOCAL ROLE ace_test_controller"))
+    try:
+        with pytest.raises(DBAPIError, match="evaluator"):
+            evaluate_candidate(
+                s,
+                population_id=world.population,
+                candidate_id=v,
+                run_id=world.run,
+                task_ids=world.validation,
+                trials=Scripted({root: exact(9), v: exact(1)}),
+                rules=Promotion(),
+            )
+    finally:
+        s.rollback()
+        s.close()
+    assert world.active() == root and world.status(v) == "candidate"
