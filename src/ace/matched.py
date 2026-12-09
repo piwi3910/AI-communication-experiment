@@ -12,7 +12,7 @@ frozen run (``ace.evaluator.final_test``).
 
 import math
 import statistics
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -233,10 +233,14 @@ async def run_matched(
     on_episode: OnEpisode | None = None,
     experiment_id: str = "matched",
     runner: CodecRunner | None = None,
+    seeds: Sequence[int] | None = None,
+    checkpoint: Callable[[], Awaitable[None]] | None = None,
 ) -> MatchedResult:
     """``runner`` runs arm E and F codecs in the sandbox (default: the shared pool).
     Each E or F arm gets one protocol session per seed, kept across that seed's
-    tasks, so a stateful codec's dictionary is paid once per pair and seed."""
+    tasks, so a stateful codec's dictionary is paid once per pair and seed.
+    ``seeds`` restricts the run to some of the config's seeds (a launched run is one
+    arm and one seed); ``checkpoint`` is awaited before every task (pause, cancel)."""
     check_matched(entries)
     if split not in ("train", "validation"):
         raise MismatchError("the final test split is opened only by the evaluator")
@@ -247,11 +251,15 @@ async def run_matched(
     meter.start()
     worst: Spent | None = None  # the costliest episode so far, to predict the next task
     sessions: dict[str, ProtocolSession] = {}
-    for seed in base.seeds:
+    for seed in base.seeds if seeds is None else seeds:
+        if seed not in base.seeds:
+            raise MismatchError(f"seed {seed} is not one of the config's seeds")
         if any(e.protocol for e in entries):
             runner = runner or CodecRunner()
             sessions = {e.label: ProtocolSession(e.protocol, runner) for e in entries if e.protocol}
         for t in tasks:
+            if checkpoint is not None:
+                await checkpoint()
             if not meter.can_afford(len(entries), worst):
                 break
             for i, e in enumerate(entries):

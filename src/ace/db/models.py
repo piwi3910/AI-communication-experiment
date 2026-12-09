@@ -91,7 +91,7 @@ class Experiment(Base):
     created_at: Mapped[datetime] = _created()
 
 
-RUN_STATUSES = ("pending", "running", "succeeded", "failed", "cancelled")
+RUN_STATUSES = ("pending", "running", "paused", "succeeded", "failed", "cancelled")
 
 
 class Run(Base):
@@ -115,9 +115,42 @@ class Run(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     """Set when the run's protocol is final; the final test set opens only after it."""
+    plan: Mapped[dict[str, Any] | None]
+    """What a launched run executes (``ace.launch``): arm label, split, task ids."""
+    pause_requested: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     created_at: Mapped[datetime] = _created()
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+RUN_EVENTS = (
+    "submitted",
+    "pause_requested",
+    "paused",
+    "resume_requested",
+    "resumed",
+    "cancel_requested",
+    "cancelled",
+    "episode",
+    "generation",
+    "finished",
+)
+
+
+class RunEvent(Base):
+    """Append-only log of a run's control and progress (trigger)."""
+
+    __tablename__ = "run_events"
+    __table_args__ = (
+        CheckConstraint(_in("kind", RUN_EVENTS), name="kind_known"),
+        Index("ix_run_events_run_id_id", "run_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("runs.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    detail: Mapped[dict[str, Any]] = mapped_column(server_default=text("'{}'"))
+    created_at: Mapped[datetime] = _created()
 
 
 class Population(Base):

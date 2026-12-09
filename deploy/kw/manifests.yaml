@@ -48,6 +48,41 @@ spec:
             requests: { cpu: 100m, memory: 256Mi }
             limits: { memory: 512Mi }
 ---
+# Executes launched runs (ace.launch) from the queue in PostgreSQL. One run at a
+# time; scale replicas for more. A run whose worker dies is requeued by another.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ace-worker
+  namespace: ace
+  labels: { app.kubernetes.io/name: ace-worker }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: ace-worker }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ace-worker }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      volumes: [{ name: tmp, emptyDir: {} }]
+      containers:
+        - name: worker
+          image: IMAGE
+          command: ["ace", "worker"]
+          envFrom: [{ secretRef: { name: ace-env } }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 2Gi }
+---
 apiVersion: v1
 kind: Service
 metadata:

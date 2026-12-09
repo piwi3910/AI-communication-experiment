@@ -61,6 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="check that the gateway and every configured model answer")
     check.add_argument("config", type=Path, help="experiment config (YAML)")
+    worker = sub.add_parser("worker", help="execute launched runs from the queue (ace.launch)")
+    worker.add_argument("--once", action="store_true", help="execute at most one run, then exit")
+    worker.add_argument("--idle-seconds", type=float, default=2.0)
     sub.add_parser("openapi", help="print the REST API's OpenAPI spec (JSON)")
     report = sub.add_parser("report", help="Markdown research report for a recorded experiment")
     report.add_argument("experiment_id", type=uuid.UUID)
@@ -338,6 +341,36 @@ def _run(args: argparse.Namespace) -> int:
     return 0 if result.success else 1
 
 
+def _worker(args: argparse.Namespace) -> int:
+    """Claim pending runs one at a time; requeue runs whose worker died."""
+    import time
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+
+    from ace.db import database_url
+    from ace.jobs import Worker, recover
+    from ace.launch import execute
+
+    engine = create_engine(database_url(), pool_pre_ping=True)
+    worker = Worker(engine, execute)
+    print(f"worker {worker.worker_id} started", flush=True)
+    last_recover = 0.0
+    while True:
+        if time.monotonic() - last_recover > 60:
+            recovered = recover(engine, timedelta(minutes=2))
+            if any(recovered.values()):
+                print(f"recovered {recovered}", flush=True)
+            last_recover = time.monotonic()
+        ran = asyncio.run(worker.run_once())
+        if ran is not None:
+            print(f"run {ran} done", flush=True)
+        if args.once:
+            return 0
+        if ran is None:
+            time.sleep(args.idle_seconds)
+
+
 def _analyse(args: argparse.Namespace) -> int:
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
@@ -376,6 +409,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         print(json.dumps(web.app.openapi(), indent=2, sort_keys=True))
         return 0
+    if args.command == "worker":
+        return _worker(args)
     if args.command in ("report", "export"):
         return _analyse(args)
     build_parser().print_help()

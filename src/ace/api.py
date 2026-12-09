@@ -20,8 +20,8 @@ from collections.abc import Callable
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
@@ -41,11 +41,21 @@ TOKENS = {
 }
 
 
-def caller(authorization: Annotated[str | None, Header()] = None) -> Role:
-    """The role whose token was presented; 401 without a valid one."""
-    if not authorization or not authorization.startswith("Bearer "):
+SESSION_COOKIE = "ace_session"
+
+
+def caller(
+    authorization: Annotated[str | None, Header()] = None,
+    ace_session: Annotated[str | None, Cookie()] = None,
+) -> Role:
+    """The role whose token was presented, as a bearer header or (the dashboard)
+    the session cookie; 401 without a valid one."""
+    if authorization and authorization.startswith("Bearer "):
+        presented = authorization.removeprefix("Bearer ").encode()
+    elif ace_session:
+        presented = ace_session.encode()
+    else:
         raise HTTPException(401, "a bearer token is required")
-    presented = authorization.removeprefix("Bearer ").encode()
     for role, env in TOKENS.items():
         expected = os.environ.get(env, "")
         if expected and hmac.compare_digest(presented, expected.encode()):
@@ -425,3 +435,95 @@ def agent_protocol(version_hash: str, population_id: uuid.UUID) -> dict[str, Any
             "rationale": v.rationale,
             "source": source,
         }
+
+
+class LaunchIn(BaseModel):
+    config: dict[str, Any]
+    labels: list[str] | None = None
+    limit: int | None = None
+    split: Literal["train", "validation"] = "validation"
+
+
+@router.post("/experiments/launch", dependencies=[Admin], status_code=201)
+def launch_experiment(body: LaunchIn) -> dict[str, Any]:
+    """Register an experiment and queue one run per arm label and seed; a worker
+    (``ace worker``) executes them."""
+    from ace.launch import launch
+
+    try:
+        config = parse_config(body.config)
+        experiment_id = launch(
+            owner_engine(), config, labels=body.labels, limit=body.limit, split=body.split
+        )
+    except (ConfigError, ValueError) as e:
+        raise HTTPException(422, str(e)) from None
+    return {"id": str(experiment_id)}
+
+
+@router.post("/runs/{run_id}/{action}", dependencies=[Admin])
+def control(run_id: uuid.UUID, action: Literal["pause", "resume", "cancel"]) -> dict[str, str]:
+    """Pause, resume or cancel a run; takes effect between episodes or generations
+    and is recorded in the run's events."""
+    from ace import jobs
+
+    with session() as s:
+        _get(s, m.Run, run_id)
+    do = {"pause": jobs.request_pause, "resume": jobs.request_resume, "cancel": jobs.request_cancel}
+    return {"status": do[action](owner_engine(), run_id)}
+
+
+@router.get("/runs/{run_id}/events", dependencies=[Admin])
+def run_events(run_id: uuid.UUID) -> list[dict[str, Any]]:
+    with session() as s:
+        _get(s, m.Run, run_id)
+        rows = s.scalars(
+            select(m.RunEvent).where(m.RunEvent.run_id == run_id).order_by(m.RunEvent.id)
+        )
+        return [
+            {"id": e.id, "kind": e.kind, "detail": e.detail, "at": e.created_at.isoformat()}
+            for e in rows
+        ]
+
+
+@router.get("/experiments/{experiment_id}/progress", dependencies=[Admin])
+def experiment_progress(experiment_id: uuid.UUID) -> list[dict[str, Any]]:
+    from ace.launch import progress
+
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+        return progress(s, experiment_id)
+
+
+TERMINAL = {"succeeded", "failed", "cancelled"}
+
+
+@router.get("/experiments/{experiment_id}/events", dependencies=[Admin])
+async def experiment_events(experiment_id: uuid.UUID, interval: float = 1.0) -> StreamingResponse:
+    """Server-sent events: a ``progress`` event with every run's state whenever it
+    changes; the stream ends once every run has finished."""
+    import json
+
+    from ace.launch import progress
+
+    def snapshot() -> list[dict[str, Any]]:
+        with session() as s:
+            _get(s, m.Experiment, experiment_id)
+            return progress(s, experiment_id)
+
+    first = await asyncio.to_thread(snapshot)  # 404 before the stream starts
+
+    async def stream() -> Any:
+        last, current = None, first
+        while True:
+            if current != last:
+                yield f"event: progress\ndata: {json.dumps(current)}\n\n"
+                last = current
+            if current and all(r["status"] in TERMINAL for r in current):
+                yield "event: done\ndata: {}\n\n"
+                return
+            await asyncio.sleep(max(0.2, interval))
+            current = await asyncio.to_thread(snapshot)
+
+    return StreamingResponse(
+        stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
+    )

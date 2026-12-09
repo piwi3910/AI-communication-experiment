@@ -208,6 +208,7 @@ def run_evolution(
     rules: Promotion,
     settings: Evolution,
     budgets: Budgets,
+    checkpoint: Callable[[], None] | None = None,
 ) -> EvolutionResult:
     """Run generations until a stop condition. ``evaluator`` opens sessions on the
     evaluator role; ``owner`` on the controller's."""
@@ -221,6 +222,8 @@ def run_evolution(
     without_promotion = 0
     stop: str | None = None
     for number in range(settings.max_generations):
+        if checkpoint is not None:
+            checkpoint()  # pause or cancel between generations
         gen_seed = random.Random(f"{seed}:{number}").getrandbits(63)
         sample = random.Random(gen_seed).sample(
             sorted(train_ids, key=str), min(settings.train_tasks_per_generation, len(train_ids))
