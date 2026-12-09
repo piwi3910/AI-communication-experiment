@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    Index,
     Integer,
     MetaData,
     String,
@@ -93,7 +94,10 @@ RUN_STATUSES = ("pending", "running", "succeeded", "failed", "cancelled")
 
 class Run(Base):
     __tablename__ = "runs"
-    __table_args__ = (CheckConstraint(_in("status", RUN_STATUSES), name="status_known"),)
+    __table_args__ = (
+        CheckConstraint(_in("status", RUN_STATUSES), name="status_known"),
+        Index("ix_runs_status_created_at", "status", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = _id()
     experiment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("experiments.id"))
@@ -103,6 +107,10 @@ class Run(Base):
     idempotency_key: Mapped[str] = mapped_column(String(255), unique=True)
     config_hash: Mapped[str] = mapped_column(String(64))
     error: Mapped[str | None] = mapped_column(Text)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    worker_id: Mapped[str | None] = mapped_column(String(255))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
