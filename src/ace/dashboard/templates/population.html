@@ -1,0 +1,41 @@
+{% extends "base.html" %} {% block title %}Lineage {{ name }}{% endblock %} {%
+block main %}
+<p><a href="/ui/experiments/{{ experiment_id }}">← experiment</a></p>
+<h1>Protocol lineage · {{ name }}</h1>
+<p class="legend">
+  {% for status, color in colors.items() %}<span
+    ><i style="background: {{ color }}"></i>{{ status }}</span
+  >{% endfor %}
+  <span class="muted"
+    >x: order proposed · y: generations of descent · ★ promoted by the
+    evaluator</span
+  >
+</p>
+<div id="lineage" class="chart wide" data-graph="{{ graph }}"></div>
+<table>
+  <thead>
+    <tr>
+      <th>Version</th>
+      <th>Status</th>
+      <th>Evaluation</th>
+      <th>Parent</th>
+      <th>Rationale</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for v in data.versions %}
+    <tr>
+      <td>
+        <a class="mono" href="/ui/protocols/{{ v.id }}">{{ v.version[:12] }}</a
+        >{% if v.id == data.active %} <span class="pill active">active</span>{%
+        endif %}
+      </td>
+      <td><span class="pill {{ v.status }}">{{ v.status }}</span></td>
+      <td>{{ v.decision or "" }}</td>
+      <td class="mono">{{ v.parent[:8] if v.parent else "root" }}</td>
+      <td class="clip">{{ v.rationale }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

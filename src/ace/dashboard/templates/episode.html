@@ -1,0 +1,34 @@
+{% extends "base.html" %} {% block title %}Episode{% endblock %} {% block main
+%}
+<p><a href="/ui/runs/{{ run_id }}">← run</a></p>
+<h1>Episode · arm {{ t.arm }} · seed {{ t.seed }}</h1>
+<p class="muted">
+  Task {{ t.task.family }} (seed {{ t.task.seed }}). The answer is never part of
+  a trace. Stopped: {{ t.stop }}.
+</p>
+<div class="sides">
+  <section>
+    <h2>Raw (as sent)</h2>
+    {% for msg in t.messages %}
+    <div class="msg">
+      <div class="meta mono">
+        #{{ msg.seq }} · {{ msg.raw_bytes }} B raw · {{ msg.wire_bytes }} B on
+        the wire ({{ msg.framing_bytes }} framing) · {{ msg.codec }} · {{
+        msg.outcome }}
+      </div>
+      <pre>{{ msg.raw }}</pre>
+    </div>
+    {% else %}
+    <p class="muted">No messages (control arm).</p>
+    {% endfor %}
+  </section>
+  <section>
+    <h2>Decoded (what the receiver saw)</h2>
+    <pre>{{ t.decoded or "" }}</pre>
+  </section>
+</div>
+<h2>Sender's view</h2>
+<pre>{{ t.task.sender_view|tojson(indent=2) }}</pre>
+<h2>Receiver's action</h2>
+<pre>{{ t.action|tojson(indent=2) }}</pre>
+{% endblock %}

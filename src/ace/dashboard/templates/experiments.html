@@ -1,0 +1,40 @@
+{% extends "base.html" %} {% block title %}Experiments{% endblock %} {% block
+main %}
+<div class="head">
+  <h1>Experiments</h1>
+  <a class="button" href="/ui/new">New experiment</a>
+</div>
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Family</th>
+      <th>Runs</th>
+      <th>Created</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for e in experiments %}
+    <tr>
+      <td><a href="/ui/experiments/{{ e.id }}">{{ e.name }}</a></td>
+      <td>{{ e.family or "" }}</td>
+      <td>
+        {% for status, n in e.runs.items() %}<span class="pill {{ status }}"
+          >{{ n }} {{ status }}</span
+        >{% endfor %}
+      </td>
+      <td class="mono">{{ e.created }}</td>
+      <td>
+        {% if e.synthetic %}<span class="pill synthetic">synthetic</span>{% else
+        %}<span class="pill real">real models</span>{% endif %}
+      </td>
+    </tr>
+    {% else %}
+    <tr>
+      <td colspan="5" class="muted">No experiments yet.</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

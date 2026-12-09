@@ -1,0 +1,16 @@
+{% extends "base.html" %} {% block title %}Protocol {{ p.version[:12] }}{%
+endblock %} {% block main %}
+<p><a href="/ui/populations/{{ population_id }}">← lineage</a></p>
+<div class="head">
+  <h1 class="mono">{{ p.version[:16] }}</h1>
+  <span class="pill {{ p.status }}">{{ p.status }}</span>
+</div>
+<p>{{ p.rationale }}</p>
+<h2>Diff against its parent</h2>
+<pre
+  class="diff"
+>{% for line in p.diff.splitlines() %}<span class="{% if line.startswith('+') and not line.startswith('+++') %}add{% elif line.startswith('-') and not line.startswith('---') %}del{% elif line.startswith('@@') %}hunk{% endif %}">{{ line }}</span>
+{% else %}(a root version: no parent){% endfor %}</pre>
+<h2>Source</h2>
+<pre class="source">{{ p.source }}</pre>
+{% endblock %}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{% block title %}ace{% endblock %} · ace</title>
+    <link rel="stylesheet" href="/static/ace.css" />
+    <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+    <script src="/static/ace.js" defer></script>
+  </head>
+  <body>
+    <header class="bar">
+      <a class="brand" href="/ui">ace<span>emergent communication lab</span></a>
+      {% block nav %}
+      <nav>
+        <a href="/ui">Experiments</a>
+        <a href="/ui/new">New experiment</a>
+        <a href="/docs">API</a>
+        <form method="post" action="/ui/logout">
+          <button class="link">Sign out</button>
+        </form>
+      </nav>
+      {% endblock %}
+    </header>
+    <main>{% block main %}{% endblock %}</main>
+  </body>
+</html>
