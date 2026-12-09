@@ -594,12 +594,14 @@ def _competition_winner(
     if not actives:
         return reference, reference
     best = max(actives, key=lambda a: _score(s, a))
-    migrated = s.scalars(
-        select(m.ProtocolEvent.details)
+    migrated = s.execute(
+        select(m.ProtocolEvent.protocol_version_id, m.ProtocolEvent.details)
         .join(m.ProtocolVersion, m.ProtocolVersion.id == m.ProtocolEvent.protocol_version_id)
         .where(m.ProtocolVersion.population_id.in_(pops), m.ProtocolEvent.kind == "migrated")
     ).all()
-    protocol = protocol_of(s, store, best, setup_bytes=sum(int(d["bytes"]) for d in migrated))
+    # once per migrated version (runs settled before #61 could record one twice)
+    per_version = {version: int(details["bytes"]) for version, details in migrated}
+    protocol = protocol_of(s, store, best, setup_bytes=sum(per_version.values()))
     return protocol, reference
 
 

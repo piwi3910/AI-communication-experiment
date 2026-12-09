@@ -457,3 +457,37 @@ def test_a_kept_population_recovers_its_validation_tasks(lab: Lab) -> None:
         assert validation_ids(s, empty) == []
     assert ids and set(ids) <= set(lab.ids["validation"])
     assert not set(ids) & set(lab.ids["test"])
+
+
+def test_settling_again_after_an_interruption_records_the_migration_once(lab: Lab) -> None:
+    from ace.competition import settle
+    from ace.config import load_config
+
+    lab.evolve(lab.trials(), Evolution(max_generations=6, plateau_generations=2))
+    with Session(lab.engine) as s, s.begin():
+        exp = s.scalar(select(m.Population.experiment_id).where(m.Population.id == lab.population))
+        p2 = uuid.uuid4()
+        s.add(m.Population(id=p2, experiment_id=exp, name="p2"))
+    config = load_config(Path(__file__).parents[2] / "examples" / "mock-baselines.yaml")
+    pops = [(lab.population, lab.ids["validation"]), (p2, lab.ids["validation"])]
+    kw: dict[str, Any] = {
+        "run_id": lab.run,
+        "owner": lab.owner,
+        "evaluator": lab.evaluator,
+        "store": lab.store,
+        "runner": lab.runner,
+        "migration": True,
+    }
+    first = settle(config, pops, **kw)
+    settle(config, pops, **kw)  # a resumed run settles once more
+    copy = uuid.UUID(first["migrations"][0]["version"])
+    with Session(lab.engine) as s:
+        migrated = s.scalars(
+            select(m.ProtocolEvent.protocol_version_id).where(m.ProtocolEvent.kind == "migrated")
+        ).all()
+        evaluations = s.scalars(
+            select(m.Evaluation.id).where(m.Evaluation.protocol_version_id == copy)
+        ).all()
+    assert len(migrated) == len(set(migrated))  # no version recorded as migrated twice
+    assert copy in migrated
+    assert len(evaluations) == 1  # the copy was decided once
