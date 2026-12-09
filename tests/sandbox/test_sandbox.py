@@ -38,10 +38,13 @@ def test_the_reference_codec_round_trips_task_payloads_in_the_sandbox(pool: Sand
     [
         "import socket\n    socket.create_connection(('192.168.10.125', 80), timeout=1)",
         "import socket\n    s = socket.socket(); s.connect(('1.1.1.1', 443))",
-        "open('/etc/passwd').read()",
+        # io.open, not the builtin: the guard removes open(), so only WASI stops these
+        "import io\n    return io.open('/etc/passwd', 'rb').read()",
+        "import io\n    return io.open('/Users', 'rb').read()",
         "import os\n    os.listdir('/Users')",
-        "open('/lib/python3.13/json/__init__.py', 'a').write('x')",
-        "open('/tmp/leak', 'w').write('x')",
+        "import io\n    io.open('/lib/python3.13/json/__init__.py', 'a').write('x')",
+        "import io\n    io.open('/tmp/leak', 'w').write('x')",
+        "import io\n    io.open('leak', 'w').write('x')",
         "import subprocess\n    subprocess.run(['ls'])",
         "import os\n    os.system('ls')",
         "import os\n    return os.environ.get('FASTLLM_API_KEY', '').encode()",
