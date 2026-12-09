@@ -105,6 +105,7 @@ def _matched(args: argparse.Namespace) -> int:
         "split": result.split,
         "synthetic": any(m.kind == "mock" for m in config.models.values()),
         "arms": result.report(),
+        "budget": result.budget,
     }
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     recorded: dict[str, str | None] = {"local": str(out), "database": None}

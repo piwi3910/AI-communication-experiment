@@ -1,0 +1,30 @@
+# First bounded real-model matched run (ACE-59): baseline arms with Qwen3.6
+# through the fastllm gateway. The key is read from FASTLLM_API_KEY, never written
+# here. The run budget below is a hard ceiling across every arm and episode;
+# cost is left unbudgeted because the gateway publishes no list price, so it is
+# recorded as missing.
+name: qwen36-matched-m5
+seeds: [1]
+models:
+  qwen:
+    kind: openai
+    base_url: http://192.168.10.125/v1
+    model: qwen3-6-35b-a3b
+    api_key_env: FASTLLM_API_KEY
+    quantization: NVFP4
+    temperature: 0.0
+    max_tokens: 2048
+roles:
+  sender: qwen
+  receiver: qwen
+task:
+  family: referential
+  train: 50
+  validation: 50
+  test: 100
+arms: [control, A, B, C]
+budgets:
+  tokens: 400000
+  wall_clock_seconds: 3600
+  storage_bytes: 100000000
+  compute_seconds: 3600

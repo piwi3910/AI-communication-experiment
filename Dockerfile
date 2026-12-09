@@ -8,6 +8,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY alembic.ini ./
+COPY examples ./examples
 RUN uv sync --frozen --no-dev
 # The pinned CPython-for-WASI runtime that agent codecs run in, verified by hash.
 RUN ACE_RUNTIME_DIR=/app/runtime .venv/bin/ace runtime fetch
