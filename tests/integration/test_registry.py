@@ -214,9 +214,7 @@ def test_activation_is_atomic_for_readers(
             {"p": population},
         ).one()
         assert tuple(seen) == (b, "active")  # the new version, whole
-        statuses = dict(
-            reader.execute(text("select id, status from protocol_versions")).tuples().all()
-        )
+        statuses = dict(reader.execute(text("select id, status from protocol_versions")).all())
         assert statuses == {a: "retired", b: "active"}
     finally:
         writer.close()
