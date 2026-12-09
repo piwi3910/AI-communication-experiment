@@ -133,7 +133,13 @@ async def test_mock_is_byte_identical_for_same_seed_and_input() -> None:
     msgs = [ChatMessage("system", "be brief"), ChatMessage("user", "target: red circle")]
     a = await MockAdapter(seed=5).complete(msgs)
     b = await MockAdapter(seed=5).complete(msgs)
-    assert json.dumps(asdict(a)) == json.dumps(asdict(b))
+
+    def timeless(c: object) -> str:  # latency is measured, so it varies run to run
+        d = asdict(c)  # type: ignore[call-overload]
+        d["record"].pop("latency_seconds")
+        return json.dumps(d)
+
+    assert timeless(a) == timeless(b)
 
 
 async def test_mock_differs_with_seed_or_input() -> None:
@@ -157,3 +163,63 @@ async def test_mock_tokens_are_estimates() -> None:
     out = await MockAdapter().complete([ChatMessage("user", "hello there")])
     assert out.usage.provenance == "estimated"
     assert out.usage.input_tokens and out.usage.input_tokens > 0
+
+
+async def test_transient_failures_are_retried_and_counted() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return httpx2.Response(503, json={"error": {"message": "busy"}})
+        return httpx2.Response(
+            200,
+            json={
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": "hi"},
+                    }
+                ],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+            },
+        )
+
+    adapter = OpenAICompatAdapter(
+        base_url="http://gw/v1",
+        model="m",
+        api_key="k",
+        backoff_seconds=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    out = await adapter.complete([ChatMessage("user", "hello")])
+    assert out.record.retries == 2 and attempts["n"] == 3
+
+
+async def test_retries_stop_at_the_limit() -> None:
+    import openai
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503, json={"error": {"message": "busy"}})
+
+    adapter = OpenAICompatAdapter(
+        base_url="http://gw/v1",
+        model="m",
+        api_key="k",
+        backoff_seconds=0,
+        max_retries=1,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    with pytest.raises(openai.InternalServerError):
+        await adapter.complete([ChatMessage("user", "hello")])
+
+
+async def test_the_mock_reports_no_reasoning_rather_than_zero() -> None:
+    out = await MockAdapter.scripted([ChatMessage("assistant", "x")]).complete([])
+    assert out.usage.reasoning_tokens is None
+    assert out.record.latency_seconds > 0

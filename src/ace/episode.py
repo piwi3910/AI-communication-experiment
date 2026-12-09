@@ -19,6 +19,7 @@ receiver's action is scored by ``ace.evaluator.scoring``.
 import json
 import random
 import time
+import tracemalloc
 import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
@@ -112,6 +113,10 @@ class SentMessage:
     framing_bytes: int
     outcome: Literal["delivered", "truncated"] = "delivered"
     codec: str = "text"
+    codec_cpu_seconds: float | None = None
+    """CPU time to encode and decode (arm C); None where no codec ran."""
+    codec_peak_bytes: int | None = None
+    """Peak Python memory allocated while encoding and decoding (arm C)."""
 
 
 @dataclass
@@ -313,8 +318,7 @@ async def run_episode(
         if not isinstance(payload, dict):
             return ToolOutcome(json.dumps({"error": "payload must be a JSON object"}))
         try:
-            frame = codec.encode(payload)
-            decoded = decode(frame)
+            frame, decoded, cpu, peak = _measured_round_trip(codec, payload)
         except CodecError as e:
             return ToolOutcome(json.dumps({"error": f"cannot encode payload: {e}"}))
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -327,6 +331,8 @@ async def run_episode(
                 len(frame),
                 header_bytes(frame),
                 codec=codec.name,
+                codec_cpu_seconds=cpu,
+                codec_peak_bytes=peak,
             )
         )
         delivered["message"] = decoded
@@ -420,6 +426,23 @@ async def run_episode(
             "receiver": config.models[config.roles.receiver].model,
         },
     )
+
+
+def _measured_round_trip(codec: FixedCodec, payload: Any) -> tuple[bytes, Any, float, int]:
+    """Encode then decode, measuring CPU time and peak traced memory."""
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    base = tracemalloc.get_traced_memory()[0]
+    cpu = time.process_time()
+    try:
+        frame = codec.encode(payload)
+        decoded = decode(frame)
+        return frame, decoded, time.process_time() - cpu, tracemalloc.get_traced_memory()[1] - base
+    finally:
+        if not tracing:
+            tracemalloc.stop()
 
 
 def stopped_on_budget(result: AgentResult) -> bool:
