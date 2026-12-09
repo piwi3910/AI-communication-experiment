@@ -109,10 +109,36 @@ class ArmSettings(_Strict):
     C: ArmCSettings = ArmCSettings()
 
 
+Objective = Literal["wire_bytes", "tokens", "latency_seconds", "cost"]
+
+
+_WIRE_ONLY: dict[Objective, float] = {"wire_bytes": 1.0}
+
+
 class Promotion(_Strict):
+    """When the evaluator promotes a candidate (ace.evaluator.objectives).
+
+    Accuracy is a hard floor: the one-sided lower confidence bound of the paired
+    accuracy difference against the active protocol must stay above
+    ``-accuracy_tolerance``. Each objective is measured and reported on its own;
+    ``weights`` only decide whether the candidate improved enough
+    (``min_improvement``, a relative reduction) to be worth promoting."""
+
     accuracy_tolerance: float = Field(default=0.01, ge=0.0, le=1.0)
     confidence: float = Field(default=0.95, gt=0.0, lt=1.0)
     manual_approval: bool = False
+    weights: dict[Objective, float] = Field(default_factory=lambda: _WIRE_ONLY.copy())
+    min_improvement: float = Field(default=0.0, ge=0.0, lt=1.0)
+    amortize_over_messages: int = Field(default=1000, gt=0)
+    """One-time bytes (dictionary, negotiation) are spread over this many messages."""
+
+    @model_validator(mode="after")
+    def _some_weight(self) -> Self:
+        if not any(w > 0 for w in self.weights.values()) or any(
+            w < 0 for w in self.weights.values()
+        ):
+            raise ValueError("promotion weights must be non-negative with at least one positive")
+        return self
 
 
 class ExperimentConfig(_Strict):
