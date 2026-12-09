@@ -6,7 +6,7 @@ no database.
 
 import pytest
 from alembic import command
-from sqlalchemy import Connection, inspect, text
+from sqlalchemy import Connection, Engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from ace.db.models import Base
@@ -60,3 +60,9 @@ def test_a_missing_metric_cannot_pretend_to_be_zero(
             ),
             {"r": run},
         )
+
+
+def test_migration_state_reports_head_after_upgrade(migrated_engine: Engine) -> None:
+    from ace.web import migration_state
+
+    assert migration_state(migrated_engine).up_to_date

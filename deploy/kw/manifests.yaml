@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ace
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ace
+  namespace: ace
+  labels: { app.kubernetes.io/name: ace }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: ace }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ace }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      volumes: [{ name: tmp, emptyDir: {} }]
+      initContainers:
+        - name: migrate
+          image: IMAGE
+          command: ["alembic", "upgrade", "head"]
+          envFrom: [{ secretRef: { name: ace-env } }]
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+      containers:
+        - name: app
+          image: IMAGE
+          ports: [{ name: http, containerPort: 8000 }]
+          envFrom: [{ secretRef: { name: ace-env } }]
+          securityContext: *locked
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ace
+  namespace: ace
+spec:
+  selector: { app.kubernetes.io/name: ace }
+  ports: [{ name: http, port: 80, targetPort: http }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ace
+  namespace: ace
+  annotations:
+    cert-manager.io/cluster-issuer: cluster-ca
+spec:
+  ingressClassName: nginx
+  tls: [{ hosts: [ace.kw.watteel.lab], secretName: ace-tls }]
+  rules:
+    - host: ace.kw.watteel.lab
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: ace, port: { name: http } } }

@@ -18,6 +18,7 @@ The project is a uv-managed Python 3.13 package (`src/ace`, tests in `tests/`).
 - `make check`: lint, then test.
 - One test: `uv run pytest tests/test_cli.py::test_version_prints_package_version`.
 - The CLI: `uv run ace --help`.
+- Deploy to kw: `deploy/kw/secrets.sh` (refreshes Secret `ace-env` out of band), `deploy/kw/build.sh [tag]` (prints the image), `deploy/kw/apply.sh IMAGE`. The app is at `https://ace.kw.watteel.lab`; `/healthz` is healthy only when the schema is at the newest migration.
 
 ## What is being built
 
@@ -31,7 +32,7 @@ Stack, decided 2026-12-09. This overrides the brief's Go, React and WebAssembly 
 - **Artifacts:** content-addressed immutable storage.
 - **Codecs:** agents write them in Python. They run in a hardened container or gVisor sandbox with wall-clock, memory and output limits and no network, filesystem or secrets. The limits are wall-clock, not a deterministic step count, so record codec timeouts as a reproducibility limitation.
 - **Models:** Qwen through the fastllm proxy's OpenAI-compatible gateway (`http://192.168.10.125/v1`, bearer key required). Never call the DGX Spark directly. `fastllm.kw.watteel.lab` is the proxy's admin API, not the gateway.
-- **Hosting:** the kw Kubernetes cluster (`kubectl --context kw`), never local Docker (ACE-ADR-5). The app runs in namespace `ace`. PostgreSQL is database `ace` (role `ace`) on the shared CloudNativePG cluster `shared-pg`, with credentials in the Secret `ace-pg` in namespace `shared-pg`. Images are built with the cluster's BuildKit and pushed to `ant.kw.watteel.lab`. From the Mac, reach cluster services with `kubectl port-forward`; unit tests need none of them.
+- **Hosting:** the kw Kubernetes cluster (`kubectl --context kw`), never local Docker (ACE-ADR-5). The app runs in namespace `ace`. PostgreSQL is database `ace` (role `ace`) on the shared CloudNativePG cluster `shared-pg`, with credentials in the Secret `ace-pg` in namespace `shared-pg`. Images are built on the cluster's BuildKit, pushed to Ant at `ant.azrty.com/oci-hosted/azrtydxb` and pulled on kw as `ant.kw.watteel.lab/oci-hosted/azrtydxb`; never use the Nexus registry. From the Mac, reach cluster services with `kubectl port-forward`; unit tests need none of them.
 
 The seven components and how they relate:
 
