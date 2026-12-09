@@ -1,6 +1,24 @@
 {
   "components": {
     "schemas": {
+      "DecisionIn": {
+        "properties": {
+          "decision": {
+            "enum": ["approve", "decline"],
+            "title": "Decision",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": ["decision"],
+        "title": "DecisionIn",
+        "type": "object"
+      },
       "ExperimentIn": {
         "properties": {
           "config": {
@@ -285,6 +303,74 @@
         "summary": "Agent Protocol"
       }
     },
+    "/api/approvals": {
+      "get": {
+        "description": "Evaluations waiting for an operator (``promotion.manual_approval``): the\nevaluator found the candidate worth promoting and holds it until approved.",
+        "operationId": "approvals_api_approvals_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "ace_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ace Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response Approvals Api Approvals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approvals"
+      }
+    },
     "/api/episodes/{episode_id}/replay": {
       "post": {
         "description": "Re-run the episode from its trace with scripted replies; the answer is read\nby the evaluator's credentials, never returned.",
@@ -511,6 +597,91 @@
           }
         },
         "summary": "Evaluations"
+      }
+    },
+    "/api/evaluations/{evaluation_id}/decision": {
+      "post": {
+        "description": "Approve or decline a pending promotion. The operator only records the\ndecision; the evaluator then acts on it in its own transaction (activating the\nversion, or rejecting it). The operator never activates anything directly.",
+        "operationId": "decide_api_evaluations__evaluation_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "evaluation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Evaluation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "ace_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ace Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Decide Api Evaluations  Evaluation Id  Decision Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide"
       }
     },
     "/api/experiments": {

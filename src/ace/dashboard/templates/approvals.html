@@ -1,0 +1,56 @@
+{% extends "base.html" %} {% block title %}Approvals{% endblock %} {% block main
+%}
+<h1>Promotion approvals</h1>
+<p class="muted">
+  Experiments configured with <code>promotion.manual_approval</code> hold every
+  candidate the evaluator would promote until an operator decides. Approving
+  records your decision; the evaluator then activates the version in its own
+  transaction. Declining rejects it.
+</p>
+{% if error %}
+<p class="error">{{ error }}</p>
+{% endif %} {% if not pending %}
+<p>Nothing is waiting for approval.</p>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th>Population</th>
+      <th>Version</th>
+      <th>Accuracy</th>
+      <th>Weighted improvement</th>
+      <th>Evaluator's reasons</th>
+      <th>Decision</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for a in pending %}
+    <tr>
+      <td>
+        <a href="/ui/populations/{{ a.population_id }}">{{ a.population }}</a>
+      </td>
+      <td>
+        <a href="/ui/protocols/{{ a.version_id }}"
+          ><code>{{ a.version[:12] }}</code></a
+        >
+      </td>
+      <td>
+        {{ "%.3f"|format(a.accuracy) if a.accuracy is not none else "missing" }}
+      </td>
+      <td>{{ a.weighted_improvement }}</td>
+      <td>{{ a.reasons|join("; ") }}</td>
+      <td>
+        {% if a.operator_decided %} decided, waiting for the evaluator {% else
+        %}
+        <form method="post" action="/ui/approvals/{{ a.evaluation_id }}">
+          <input name="note" placeholder="note (optional)" maxlength="2000" />
+          <button name="decision" value="approve">Approve</button>
+          <button name="decision" value="decline">Decline</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %} {% endblock %}

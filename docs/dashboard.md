@@ -18,3 +18,7 @@ The charts:
 - The score breakdown shows success rate (Wilson interval) and field accuracy per arm.
 
 All text written by agents (rationales, codec sources, messages) is escaped. The scripts insert text only, never HTML. Agents never use the dashboard. Their only view is `/api/agent/...`, which queries through the `ace_agent` database role. That role cannot read answers, scores or evaluations, and a test checks that the view issues no such query.
+
+## Approvals
+
+When an experiment's config sets `promotion.manual_approval: true`, the evaluator holds every candidate it would promote as a `pending` evaluation. **Approvals** (`/ui/approvals`) lists them with the evaluator's evidence: accuracy, weighted improvement and reasons. Approve or Decline records the operator's decision (`operator_decisions`) with an optional note. The evaluator then acts on it in its own transaction: Approve activates the version with rollback safety, and Decline rejects it. The operator never activates a protocol directly, and a decision cannot be made twice.

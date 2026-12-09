@@ -172,3 +172,92 @@ def test_agent_views_never_fetch_private_evaluation_data(
     # and the role it uses could not read them anyway
     with Session(agent) as s, pytest.raises(Exception, match="permission denied"):
         s.execute(text("select * from task_answers"))
+
+
+def _pending(
+    engine: Engine, evaluator: Engine
+) -> tuple[uuid.UUID, list[uuid.UUID], list[uuid.UUID]]:
+    """A population with two candidates the evaluator holds for approval."""
+    with Session(engine) as s, s.begin():
+        e = m.Experiment(id=uuid.uuid4(), name="manual", config={}, config_hash="h")
+        s.add(e)
+        s.flush()
+        p = m.Population(id=uuid.uuid4(), experiment_id=e.id, name="E/seed-1")
+        s.add(p)
+        s.flush()
+        run_id = uuid.uuid4()
+        s.execute(
+            text(
+                "insert into runs (id, experiment_id, arm, seed, config_hash, idempotency_key)"
+                " values (:i, :e, 'E', 1, 'h', :k)"
+            ),
+            {"i": run_id, "e": e.id, "k": uuid.uuid4().hex},
+        )
+        reg = Registry(s, DbStore(engine))
+        versions = [
+            reg.propose(p.id, SOURCE + f"# {n}\n", SCHEMA, rationale=str(n)).version_id
+            for n in range(2)
+        ]
+        population_id = p.id
+    evaluations = []
+    with Session(evaluator) as s, s.begin():
+        for v in versions:
+            ev = m.Evaluation(
+                id=uuid.uuid4(),
+                protocol_version_id=v,
+                run_id=run_id,
+                split="validation",
+                accuracy=1.0,
+                decision="pending",
+                details={"reasons": ["held for manual approval"], "weighted_improvement": 0.4},
+            )
+            s.add(ev)
+            evaluations.append(ev.id)
+    return population_id, versions, evaluations
+
+
+def test_an_operator_approves_or_declines_a_held_promotion(
+    site: tuple[TestClient, Engine, Engine],
+    migrated_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, evaluator, _ = site
+    monkeypatch.setattr(api, "evaluator_engine", lambda: evaluator)
+    population, versions, evaluations = _pending(migrated_engine, evaluator)
+    page = client.get("/ui/approvals")
+    assert page.status_code == 200 and page.text.count("Approve</button>") == 2
+    # agents cannot see or decide approvals
+    agent = TestClient(web.app, base_url="https://testserver")
+    headers = {"Authorization": "Bearer agt"}
+    assert agent.get("/api/approvals", headers=headers).status_code == 403
+    assert (
+        agent.post(
+            f"/api/evaluations/{evaluations[0]}/decision",
+            headers=headers,
+            json={"decision": "approve"},
+        ).status_code
+        == 403
+    )
+    r = client.post(
+        f"/ui/approvals/{evaluations[0]}",
+        data={"decision": "approve", "note": "looks right"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    r = client.post(f"/ui/approvals/{evaluations[1]}", data={"decision": "decline"})
+    assert r.status_code == 200 and "Nothing is waiting for approval." in r.text
+    with Session(migrated_engine) as s:
+        assert Registry(s, DbStore(migrated_engine)).active(population) == versions[0]
+        assert s.get_one(m.ProtocolVersion, versions[1]).status == "rejected"
+        decisions = {
+            ev.id: ev.decision
+            for ev in s.scalars(select(m.Evaluation).where(m.Evaluation.id.in_(evaluations)))
+        }
+        assert decisions == {evaluations[0]: "promote", evaluations[1]: "reject"}
+        op = s.scalars(
+            select(m.OperatorDecision).where(m.OperatorDecision.evaluation_id == evaluations[0])
+        ).one()
+        assert op.decision == "approve" and op.note == "looks right"
+    # deciding again is refused and shown back
+    again = client.post(f"/ui/approvals/{evaluations[0]}", data={"decision": "decline"})
+    assert "no pending evaluation" in again.text

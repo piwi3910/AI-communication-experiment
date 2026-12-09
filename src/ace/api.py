@@ -22,7 +22,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 
@@ -426,6 +426,85 @@ def evaluations(population_id: uuid.UUID) -> list[dict[str, Any]]:
             }
             for ev, h in rows
         ]
+
+
+@router.get("/approvals", dependencies=[Admin])
+def approvals() -> list[dict[str, Any]]:
+    """Evaluations waiting for an operator (``promotion.manual_approval``): the
+    evaluator found the candidate worth promoting and holds it until approved."""
+    with session() as s:
+        rows = s.execute(
+            select(m.Evaluation, m.ProtocolVersion, m.Population)
+            .join(m.ProtocolVersion, m.ProtocolVersion.id == m.Evaluation.protocol_version_id)
+            .join(m.Population, m.Population.id == m.ProtocolVersion.population_id)
+            .where(m.Evaluation.decision == "pending")
+            .order_by(m.Evaluation.created_at)
+        ).all()
+        decided = set(
+            s.scalars(
+                select(m.OperatorDecision.evaluation_id).where(
+                    m.OperatorDecision.evaluation_id.in_([ev.id for ev, _, _ in rows])
+                )
+            )
+        )
+        return [
+            {
+                "evaluation_id": str(ev.id),
+                "version_id": str(v.id),
+                "version": v.version_hash,
+                "population_id": str(p.id),
+                "population": p.name,
+                "experiment_id": str(p.experiment_id),
+                "accuracy": ev.accuracy,
+                "reasons": ev.details.get("reasons", []),
+                "objectives": ev.details.get("objectives", {}),
+                "weighted_improvement": ev.details.get("weighted_improvement"),
+                "created_at": ev.created_at.isoformat(),
+                "operator_decided": ev.id in decided,
+            }
+            for ev, v, p in rows
+        ]
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approve", "decline"]
+    note: str = Field(default="", max_length=2000)
+
+
+@router.post("/evaluations/{evaluation_id}/decision", dependencies=[Admin])
+def decide(evaluation_id: uuid.UUID, body: DecisionIn) -> dict[str, Any]:
+    """Approve or decline a pending promotion. The operator only records the
+    decision; the evaluator then acts on it in its own transaction (activating the
+    version, or rejecting it). The operator never activates anything directly."""
+    from ace.evaluator.candidates import apply_operator_decision
+    from ace.evaluator.promotion import PromotionRefused
+
+    engine = evaluator_engine()
+    if engine is None:
+        raise HTTPException(503, "approvals need the evaluator's database credentials")
+    with session() as s, s.begin():
+        ev = s.get(m.Evaluation, evaluation_id)
+        if ev is None or ev.decision != "pending":
+            raise HTTPException(409, "no pending evaluation with that id")
+        if s.scalar(
+            select(m.OperatorDecision.id).where(m.OperatorDecision.evaluation_id == evaluation_id)
+        ):
+            raise HTTPException(409, "this evaluation already has an operator decision")
+        s.add(
+            m.OperatorDecision(
+                id=uuid.uuid4(),
+                evaluation_id=evaluation_id,
+                decision=body.decision,
+                operator="operator",
+                note=body.note,
+            )
+        )
+    try:
+        with Session(engine) as es, es.begin():
+            outcome = apply_operator_decision(es, evaluation_id)
+    except PromotionRefused as e:
+        raise HTTPException(409, str(e)) from None
+    return {"evaluation_id": str(evaluation_id), "decision": outcome}
 
 
 @router.get("/agent/protocols/{version_hash}", dependencies=[Agent])
