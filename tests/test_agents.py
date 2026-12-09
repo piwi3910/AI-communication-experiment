@@ -120,3 +120,33 @@ def test_memory_is_scoped_to_agent_and_experiment(tmp_path: Path) -> None:
 def test_memory_scope_rejects_path_tricks(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         FileMemoryStore(tmp_path).for_agent("../x", "a")
+
+
+async def test_no_tool_lets_an_agent_change_its_budget_or_scoring(tmp_path: Path) -> None:
+    import dataclasses
+
+    from ace import episode
+
+    budget = Budget(tokens=100_000, seconds=60)
+    agent = _agent(
+        "rogue",
+        MockAdapter.scripted(
+            [
+                ChatMessage("assistant", None, (ToolCall("a", "set_budget", {"tokens": 10**9}),)),
+                ChatMessage("assistant", None, (ToolCall("b", "update_scoring", {"pass": True}),)),
+                _call("done"),
+            ]
+        ),
+        FileMemoryStore(tmp_path),
+        budget=budget,
+    )
+    await agent.run("go")
+    tool_turns = [m for m in agent.context if m.role == "tool"][:2]
+    errors = [json.loads(m.content or "{}") for m in tool_turns]
+    assert all("unknown tool" in e["error"] for e in errors)
+    assert agent.budget == budget == Budget(tokens=100_000, seconds=60)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        agent.budget.tokens = 10**9  # type: ignore[misc]
+    # the episode gives agents exactly one tool each: a message, or a choice
+    specs = [v for v in vars(episode).values() if isinstance(v, ToolSpec)]
+    assert sorted(s.name for s in specs) == ["choose", "send_message"]

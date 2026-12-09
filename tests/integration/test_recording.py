@@ -41,8 +41,41 @@ async def test_episode_rows_are_written(
         one = lambda q: conn.execute(text(q)).scalar_one()  # noqa: E731
         assert one("select config_hash from runs") == config.config_hash()
         assert one("select count(*) from messages") == 1
-        assert one("select success from episodes") is True
+        assert one("select action->>'id' from episodes") == result.choice
+        assert one("select count(*) from scores") == 0  # recording never scores
         assert one("select count(*) from task_answers") == 1
         assert one("select count(*) from metrics where name = 'wire_bytes'") == 1
         assert one("select count(*) from metrics where provenance = 'estimated'") > 0
         assert one("select count(*) from artifacts") == 2
+
+
+async def test_the_evaluator_scores_the_recorded_episode(
+    scratch_schema: tuple[Connection, str], tmp_path: Path
+) -> None:
+    import uuid
+
+    from ace.evaluator.service import score_episode
+
+    conn, schema = scratch_schema
+    command.upgrade(_alembic(conn, schema), "head")
+    conn.execute(text(f'SET search_path TO "{schema}"'))
+    config = load_config(MOCK)
+    store = FileStore(tmp_path / "a")
+    result = await run_episode(
+        config,
+        arm=Arm.A,
+        seed=2,
+        store=store,
+        memory=FileMemoryStore(tmp_path / "m"),
+        experiment_id="exp",
+    )
+    with Session(bind=conn) as session:
+        persist(session, config, result, store)
+        session.flush()
+        conn.execute(text("SET ROLE ace_evaluator"))
+        score = score_episode(session, uuid.UUID(result.episode_id))
+        session.flush()
+        conn.execute(text("RESET ROLE"))
+        assert score.success is result.success is True
+        row = conn.execute(text("select success, accuracy, scorer from scores")).one()
+        assert tuple(row) == (True, 1.0, "ace-evaluator-1")

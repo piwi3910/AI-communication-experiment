@@ -3,8 +3,10 @@ database is configured.
 
 The local record is enough to inspect a mock run on a fresh checkout. The database
 record is the experiment's system of record: experiment and run (with the config
-hash), agents, task and its separately stored answer, episode, messages, artifacts
-and metrics, written in one transaction.
+hash), agents, task and its separately stored answer, episode (with the receiver's
+action), messages, artifacts and metrics, written in one transaction. The score is
+not written here: the evaluator writes it, on its own credentials
+(``ace.evaluator.service``).
 """
 
 import json
@@ -154,7 +156,7 @@ def persist(
             id=episode_id,
             run_id=run_id,
             task_id=task.id,
-            success=result.success,
+            action={"id": result.choice},
             trace_artifact_hash=result.trace_hash,
         )
     )
@@ -189,9 +191,6 @@ def persist(
             )
     metrics.append(
         _metric(run_id, episode_id, "episode_seconds", result.seconds, "seconds", "measured")
-    )
-    metrics.append(
-        _metric(run_id, episode_id, "success", float(result.success), "bool", "measured")
     )
     session.add_all(metrics)
     session.flush()
