@@ -53,13 +53,30 @@ class ReferentialGenerator:
     def combinations() -> list[Combo]:
         return list(product(*ATTRIBUTES.values()))
 
-    def generate(self, seed: int, *, exclude: Collection[Combo] = ()) -> Task:
+    def generate(
+        self,
+        seed: int,
+        *,
+        exclude: Collection[Combo] = (),
+        targets: Collection[Combo] | None = None,
+    ) -> Task:
+        """Build one task. ``exclude`` keeps combinations out entirely; ``targets``,
+        if given, restricts which combinations may be the target (distractors are then
+        drawn from the remaining allowed combinations)."""
         rng = random.Random(f"{self.version}:{self.n_candidates}:{seed}")
         excluded = set(exclude)
         allowed = [c for c in self.combinations() if c not in excluded]
         if len(allowed) < self.n_candidates:
             raise ValueError("too many combinations excluded to build a task")
-        chosen = rng.sample(allowed, self.n_candidates)
+        if targets is None:
+            chosen = rng.sample(allowed, self.n_candidates)
+        else:
+            pool = sorted(set(targets) - excluded)
+            if not pool:
+                raise ValueError("no allowed target combinations")
+            target = rng.choice(pool)
+            others = [c for c in allowed if c != target]
+            chosen = [target, *rng.sample(others, self.n_candidates - 1)]
         target = chosen[0]
         rng.shuffle(chosen)
         ids: list[str] = []
