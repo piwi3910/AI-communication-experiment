@@ -565,14 +565,22 @@ def launch_experiment(body: LaunchIn) -> dict[str, Any]:
 
 
 @router.post("/runs/{run_id}/{action}", dependencies=[Admin])
-def control(run_id: uuid.UUID, action: Literal["pause", "resume", "cancel"]) -> dict[str, str]:
-    """Pause, resume or cancel a run; takes effect between episodes or generations
-    and is recorded in the run's events."""
+def control(
+    run_id: uuid.UUID, action: Literal["pause", "resume", "cancel", "retry"]
+) -> dict[str, str]:
+    """Pause, resume or cancel a run (takes effect between episodes or
+    generations), or retry a failed one (it resumes without repeating recorded
+    tasks). Every action is recorded in the run's events."""
     from ace import jobs
 
     with session() as s:
         _get(s, m.Run, run_id)
-    do = {"pause": jobs.request_pause, "resume": jobs.request_resume, "cancel": jobs.request_cancel}
+    do = {
+        "pause": jobs.request_pause,
+        "resume": jobs.request_resume,
+        "cancel": jobs.request_cancel,
+        "retry": jobs.request_retry,
+    }
     return {"status": do[action](owner_engine(), run_id)}
 
 

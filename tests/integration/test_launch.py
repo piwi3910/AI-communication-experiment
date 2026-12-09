@@ -201,3 +201,36 @@ async def test_a_requeued_run_resumes_without_recording_tasks_twice(
         ).one()
         assert detail["episodes_kept"] == 3
     assert _status(migrated_engine, run_id) == "succeeded"
+
+
+async def test_an_operator_retries_a_failed_run_and_it_resumes(
+    migrated_engine: Engine, evaluator: Engine
+) -> None:
+    from sqlalchemy import update
+
+    eid = launch(migrated_engine, load_config(CONFIG), labels=["A"], limit=3)
+    worker = _worker(migrated_engine, evaluator)
+    while await worker.run_once() is not None:
+        pass
+    with Session(migrated_engine) as s, s.begin():  # as if the database had refused it
+        run_id = s.scalars(select(m.Run.id).where(m.Run.experiment_id == eid)).first()
+        assert run_id is not None
+        s.execute(update(m.Run).where(m.Run.id == run_id).values(status="failed", error="no slots"))
+    with Session(migrated_engine) as s:
+        other = list(
+            s.scalars(select(m.Run.id).where(m.Run.experiment_id == eid, m.Run.id != run_id))
+        )
+    assert jobs.request_retry(migrated_engine, run_id) == "pending"
+    for r in other:
+        assert jobs.request_retry(migrated_engine, r) == "succeeded"  # only failed runs
+    assert await worker.run_once() == run_id
+    assert _status(migrated_engine, run_id) == "succeeded"
+    with Session(migrated_engine) as s:
+        n = s.scalar(select(func.count()).select_from(m.Episode).where(m.Episode.run_id == run_id))
+        assert n == 3
+        retried = s.scalars(
+            select(m.RunEvent.detail).where(
+                m.RunEvent.run_id == run_id, m.RunEvent.kind == "submitted"
+            )
+        ).all()
+        assert {"retry": True, "previous_error": "no slots"} in retried
