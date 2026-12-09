@@ -14,7 +14,16 @@ REPRO = (  # a complete (if minimal) reproducibility record, as the constraint r
     '{"config_hash": "h", "models": {}, "seeds": {}, "hardware": {}, "protocol": {}, "task": {}}'
 )
 HIDDEN = ("tasks", "task_answers", "scores", "evaluations", "metrics", "episodes")
-AGENT_ALLOWED_READ = {"protocol_versions", "artifacts", "messages", "proposals", "negotiations"}
+AGENT_ALLOWED_READ = {
+    "protocol_versions",
+    "artifacts",
+    "messages",
+    "proposals",
+    "negotiations",
+    "protocol_events",
+    "active_protocols",
+    "populations",
+}
 
 
 @pytest.fixture
