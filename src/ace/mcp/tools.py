@@ -507,11 +507,9 @@ class AgentTools:
                     .order_by(m.ProtocolEvent.seq)
                 )
             )
-            pending = "promotion_requested" in kinds and kinds[-1] not in (
-                "evaluated",
-                "rejected",
-                "activated",
-            )
+            answered = ("evaluated", "rejected", "activated", "quarantined")
+            requests = [i for i, k in enumerate(kinds) if k == "promotion_requested"]
+            pending = bool(requests) and not any(k in answered for k in kinds[requests[-1] :])
             if not pending:
                 Registry(s, self.store, actor=f"agent:{self.ctx.agent_id}").record(
                     v.id, "promotion_requested", {}

@@ -40,6 +40,7 @@ from ace.mcp.tools import AgentTools, Feedback, frame
 from ace.store import ArtifactStore
 
 Sessions = Callable[[], Session]
+ANSWERED = frozenset({"evaluated", "rejected", "activated", "quarantined"})
 
 
 class Mutator(Protocol):
@@ -158,7 +159,8 @@ def _active(s: Session, population_id: uuid.UUID) -> uuid.UUID | None:
 
 
 def _requested(s: Session, population_id: uuid.UUID) -> list[uuid.UUID]:
-    """Candidates whose latest event is a promotion request, oldest request first."""
+    """Candidates with a promotion request not yet answered by an evaluation,
+    rejection, activation or quarantine; oldest request first."""
     rows = s.execute(
         select(m.ProtocolEvent.protocol_version_id, m.ProtocolEvent.kind)
         .join(m.ProtocolVersion, m.ProtocolVersion.id == m.ProtocolEvent.protocol_version_id)
@@ -168,13 +170,13 @@ def _requested(s: Session, population_id: uuid.UUID) -> list[uuid.UUID]:
         )
         .order_by(m.ProtocolEvent.seq)
     ).all()
-    last: dict[uuid.UUID, str] = {}
-    order: list[uuid.UUID] = []
+    pending: list[uuid.UUID] = []
     for vid, kind in rows:
-        last[vid] = kind
-        if kind == "promotion_requested" and vid not in order:
-            order.append(vid)
-    return [v for v in order if last[v] == "promotion_requested"]
+        if kind == "promotion_requested" and vid not in pending:
+            pending.append(vid)
+        elif kind in ANSWERED and vid in pending:
+            pending.remove(vid)
+    return pending
 
 
 def _check_splits(s: Session, ids: Sequence[uuid.UUID], split: str) -> None:

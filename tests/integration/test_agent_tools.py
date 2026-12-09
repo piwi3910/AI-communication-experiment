@@ -253,6 +253,8 @@ def test_request_promotion_schedules_once_and_refuses_unsafe_candidates(world: W
     a = world.tools("a")
     v = a.propose_protocol(None, REFERENCE, {}, "").version
     assert a.request_promotion(v).scheduled
+    b = world.tools("b")
+    b.negotiate_protocol(v, str(world.agents["a"]), "accept")  # later events keep it pending
     assert not a.request_promotion(v).scheduled
     bad = a.propose_protocol(None, "import os\nABI_VERSION = 1\n", {}, "").version
     assert _code(a.request_promotion, bad) == "E_UNUSABLE"
