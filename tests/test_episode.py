@@ -6,9 +6,10 @@ import pytest
 from ace.agents import FileMemoryStore
 from ace.cli import main
 from ace.config import Arm, load_config
-from ace.episode import envelope, referential_task, run_episode
+from ace.episode import envelope, run_episode
 from ace.recording import summary, write_local
 from ace.store import FileStore
+from ace.tasks import ReferentialGenerator
 
 MOCK = Path(__file__).parent.parent / "examples" / "mock-episode.yaml"
 
@@ -25,12 +26,12 @@ async def _run(tmp_path: Path, seed: int = 1):  # type: ignore[no-untyped-def]
 
 
 def test_task_is_reproducible_from_its_seed() -> None:
-    assert referential_task(7) == referential_task(7)
-    assert referential_task(7) != referential_task(8)
+    assert ReferentialGenerator().generate(7) == ReferentialGenerator().generate(7)
+    assert ReferentialGenerator().generate(7) != ReferentialGenerator().generate(8)
 
 
 def test_receiver_view_does_not_reveal_the_target() -> None:
-    task = referential_task(3)
+    task = ReferentialGenerator().generate(3)
     assert "target" not in task.receiver_view
     assert "answer" not in json.dumps(task.receiver_view)
 

@@ -4,12 +4,10 @@ The sender alone sees which object is the target; the receiver alone acts, by
 choosing among shuffled candidates labelled with random ids. The answer stays with
 the scorer: it is never in the receiver's prompt or the transcript it can read.
 
-This is the milestone-1 episode (arm A, plain English). The full task generators
-arrive in milestone 2; ``referential_task`` here is the minimal seeded version.
+Tasks come from ``ace.tasks`` (the seeded referential generator).
 """
 
 import json
-import random
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -20,40 +18,9 @@ from ace.agents.runtime import AgentResult, ToolOutcome
 from ace.config import Arm, ExperimentConfig
 from ace.models import ChatMessage, MockAdapter, ModelAdapter, ToolCall, ToolSpec, build_adapter
 from ace.store import ArtifactStore
+from ace.tasks import ReferentialGenerator, Task
 
-COLORS = ("red", "green", "blue", "yellow", "purple", "orange")
-SHAPES = ("circle", "square", "triangle", "star", "hexagon")
-SIZES = ("small", "large")
-GENERATOR_VERSION = "m1-referential-1"
 ENVELOPE_VERSION = 1
-
-
-@dataclass(frozen=True)
-class Task:
-    id: str
-    sender_view: dict[str, Any]
-    receiver_view: dict[str, Any]
-    answer: dict[str, Any]
-
-
-def referential_task(seed: int, n_candidates: int = 4) -> Task:
-    rng = random.Random(seed)
-    objects: list[dict[str, str]] = []
-    while len(objects) < n_candidates:
-        o = {"color": rng.choice(COLORS), "shape": rng.choice(SHAPES), "size": rng.choice(SIZES)}
-        if o not in objects:
-            objects.append(o)
-    target = objects[0]
-    rng.shuffle(objects)
-    labels = [f"obj-{rng.getrandbits(32):08x}" for _ in objects]
-    candidates = [{"id": label, **o} for label, o in zip(labels, objects, strict=True)]
-    answer_id = next(c["id"] for c in candidates if {k: c[k] for k in target} == target)
-    return Task(
-        id=f"ref-{seed}",
-        sender_view={"target": target, "n_candidates": n_candidates},
-        receiver_view={"candidates": candidates},
-        answer={"id": answer_id},
-    )
 
 
 SEND = ToolSpec(
@@ -120,7 +87,7 @@ def _mock_sender(messages: list[ChatMessage], _tools: list[ToolSpec], _seed: int
     if any(m.role == "tool" for m in messages):
         return ChatMessage("assistant", "sent")
     target = json.loads(messages[1].content or "{}")["target"]
-    text = f"the {target['size']} {target['color']} {target['shape']}"
+    text = "the " + " ".join(target.values())
     return ChatMessage("assistant", None, (ToolCall("s1", "send_message", {"text": text}),))
 
 
@@ -130,7 +97,7 @@ def _mock_receiver(messages: list[ChatMessage], _tools: list[ToolSpec], _seed: i
     view = json.loads(messages[1].content or "{}")
     said = view["message"].split()
     for c in view["candidates"]:
-        if all(c[k] in said for k in ("color", "shape", "size")):
+        if all(v in said for k, v in c.items() if k != "id"):
             return ChatMessage("assistant", None, (ToolCall("r1", "choose", {"id": c["id"]}),))
     return ChatMessage("assistant", None, (ToolCall("r1", "choose", {"id": "none"}),))
 
@@ -154,7 +121,7 @@ async def run_episode(
 ) -> EpisodeResult:
     if arm is not Arm.A:
         raise NotImplementedError(f"arm {arm} arrives in milestone 2; milestone 1 runs arm A")
-    task = referential_task(seed)
+    task = ReferentialGenerator().generate(seed)
     run_id = str(uuid.uuid4())
     episode_id = str(uuid.uuid4())
     half = Budget(tokens=config.budgets.tokens // 2, seconds=config.budgets.wall_clock_seconds / 2)
