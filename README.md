@@ -24,4 +24,4 @@ uv run ace --version
 | All tests           | `make test`                                  |
 | One test            | `uv run pytest tests/test_cli.py::test_name` |
 
-Design decisions are recorded in the Orbit project ACE as decision records ACE-ADR-1 to ACE-ADR-4. Assumptions about the model gateway are in [docs/assumptions.md](docs/assumptions.md).
+Design decisions are recorded in the Orbit project ACE as decision records ACE-ADR-1 to ACE-ADR-5. Assumptions about the model gateway are in [docs/assumptions.md](docs/assumptions.md).
