@@ -27,6 +27,8 @@ from ace.store import ArtifactStore
 def _agent_tokens(result: EpisodeResult) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for role, agent in (("sender", result.sender), ("receiver", result.receiver)):
+        if agent is None:  # the control arm runs no sender
+            continue
         usages = [c.usage for c in agent.completions]
         out[role] = {
             "calls": len(usages),
@@ -52,8 +54,10 @@ def summary(result: EpisodeResult) -> dict[str, Any]:
         "seed": result.seed,
         "config_hash": result.config_hash,
         "task_id": result.task.id,
+        "family": result.task.family,
         "success": result.success,
-        "choice": result.choice,
+        "accuracy": result.score.accuracy,
+        "action": result.action,
         "messages": [
             {
                 "seq": s.seq,
@@ -61,9 +65,13 @@ def summary(result: EpisodeResult) -> dict[str, Any]:
                 "payload_hash": s.payload_hash,
                 "raw_bytes": s.raw_bytes,
                 "wire_bytes": s.wire_bytes,
+                "framing_bytes": s.framing_bytes,
+                "codec": s.codec,
+                "outcome": s.outcome,
             }
             for s in result.messages
         ],
+        "rejected": [r.__dict__ for r in result.rejected],
         "tokens": _agent_tokens(result),
         "seconds": round(result.seconds, 3),
         "trace_hash": result.trace_hash,
@@ -148,7 +156,8 @@ def persist(
 
     _artifact(session, store, result.trace_hash, "application/json")
     for s in result.messages:
-        _artifact(session, store, s.payload_hash, "text/plain; charset=utf-8")
+        media = "text/plain; charset=utf-8" if s.codec == "text" else "application/x-ace-frame"
+        _artifact(session, store, s.payload_hash, media)
 
     episode_id = uuid.UUID(result.episode_id)
     session.add(
@@ -156,7 +165,7 @@ def persist(
             id=episode_id,
             run_id=run_id,
             task_id=task.id,
-            action={"id": result.choice},
+            action=result.action,
             trace_artifact_hash=result.trace_hash,
         )
     )
@@ -173,6 +182,9 @@ def persist(
             payload_artifact_hash=s.payload_hash,
             raw_bytes=s.raw_bytes,
             wire_bytes=s.wire_bytes,
+            framing_bytes=s.framing_bytes,
+            codec=s.codec,
+            outcome=s.outcome,
         )
         session.add(message)
         metrics += [
@@ -191,6 +203,9 @@ def persist(
             )
     metrics.append(
         _metric(run_id, episode_id, "episode_seconds", result.seconds, "seconds", "measured")
+    )
+    metrics.append(
+        _metric(run_id, episode_id, "rejected_sends", len(result.rejected), "count", "measured")
     )
     session.add_all(metrics)
     session.flush()
