@@ -225,7 +225,7 @@ def experiment(request: Request, experiment_id: uuid.UUID, session: Session_ = N
                 )
             )
         )
-    summaries = analysis.summarize(rows)
+    summaries = analysis.summarize(rows, seeds=e.config.get("seeds"))
     models = e.config.get("models", {})
     return _page(
         request,

@@ -122,3 +122,49 @@ def test_per_success_figures_say_why_they_are_absent() -> None:
     rows = [dict(r, success=False, accuracy=0.2) for r in ROWS if r["label"] == "A"]
     text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows))
     assert "n/a (no successes)" in text
+
+
+def _seeded(label: str, seed: int, task: str, acc: float, wire: float) -> dict[str, Any]:
+    return dict(_row(label, task, acc, wire, 1000, 10.0), seed=seed, run_id=f"{label}{seed}")
+
+
+MULTI = [
+    _seeded(lab, seed, f"t{i}", acc, wire)
+    for seed in (1, 2, 3)
+    for i in range(5)
+    for lab, acc, wire in (("A", 1.0, 100.0), ("B", 1.0 - 0.1 * ((i + seed) % 3), 40.0 + seed))
+]
+
+
+def test_multi_seed_comparisons_are_paired_with_seed_level_intervals() -> None:
+    _, b = analysis.summarize(MULTI, seeds=[1, 2, 3])
+    v = b.vs_reference
+    assert v is not None and v["complete"] and v["seeds_covered"] == [1, 2, 3]
+    acc = v["accuracy"]
+    assert acc["pairs"] == 15 and set(acc["seed_means"]) == {1, 2, 3}
+    assert acc["ci"] is not None and acc["seed_ci"] is not None
+    assert acc["p_t"] is not None and acc["p_t"] < 0.05  # B loses accuracy
+    by = v["amortized_bytes"]
+    assert by["mean"] == -58.0 and by["seed_ci"] is not None  # (40+s+10) - 110, mean s = 2
+
+
+def test_a_comparison_missing_a_configured_seed_is_flagged() -> None:
+    rows = [r for r in MULTI if not (r["label"] == "B" and r["seed"] == 3)]
+    _, b = analysis.summarize(rows, seeds=[1, 2, 3])
+    assert b.vs_reference is not None
+    assert not b.vs_reference["complete"] and b.vs_reference["seeds_covered"] == [1, 2]
+    text = analysis.report_markdown(_exp("openai"), rows, analysis.summarize(rows, seeds=[1, 2, 3]))
+    assert "Incomplete comparisons" in text and "only [1, 2] (incomplete)" in text
+
+
+def test_every_reported_difference_carries_an_interval() -> None:
+    text = analysis.report_markdown(
+        _exp("openai"), MULTI, analysis.summarize(MULTI, seeds=[1, 2, 3])
+    )
+    section = text.split("## Paired differences against A")[1].split("## Notes")[0]
+    rows = [line for line in section.splitlines() if line.startswith("| B |")]
+    assert len(rows) == 4  # accuracy, bytes, tokens, latency
+    for line in rows:
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        assert cells[4].startswith("[") or cells[4].startswith("n/a"), line  # pair CI
+        assert cells[5].startswith("[") or cells[5].startswith("n/a"), line  # seed CI
