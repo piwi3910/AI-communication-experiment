@@ -46,3 +46,4 @@ All notable changes to this project are recorded here.
 - Reports count the one-time evolution cost: per evolving arm, the evolution's tokens, trial bytes and wall clock (summed over populations) and the break-even number of episodes against the reference arm. `/comparison` gains `evolution`.
 - Fix: workers no longer leak database connections. Every evolution and competition created engines that were never disposed, until the shared PostgreSQL refused connections. Long-lived processes now share one small pool per URL (`ace.db.shared_engine`).
 - Runs: `POST /api/runs/{id}/retry` (and a dashboard button) queues a failed run again; it resumes without repeating recorded tasks.
+- Fix: launched runs no longer hold a database transaction open across model calls, so PostgreSQL's 5-minute idle-in-transaction timeout no longer kills them.
