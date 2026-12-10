@@ -181,3 +181,88 @@ This 30-task run does not repay its evolution in tokens. It does repay it in byt
 ## 2026-12-10: a residual fuel nondeterminism in CI
 
 `tests/sandbox/test_fuel_use_is_deterministic` failed once on CI: three identical encodes reported two distinct fuel counts. It passed on rerun. Locally, 40 identical encodes across 2 sandbox workers all used exactly 991,814,117 fuel. The hash seed is fixed (see the earlier entry), and the guest reads no clock or random source that we know of. The cause is unknown. Until it is found, `fuel_used` is reproducible in almost every run but not guaranteed, and it is listed under limitations. Promotion decisions do not depend on fuel.
+
+## 2026-12-10: milestone 7, final test, robustness, observer and transfer (experiment 7aa59fd5)
+
+These are variants of the multi-seed base runs above: 99 runs, 10 tasks per run, seeds 1–3, Qwen3.6.
+
+- The **final test** froze every base run and played 10 sealed test tasks per seed once.
+- The **probes** replayed the first 10 validation tasks with 5% of transmitted bytes corrupted, or with the receiver on another protocol version.
+- The **observer** learned from 5 of a run's messages, with what each sender described, and decoded the next 5.
+- **Transfer** handed each run's protocol to fresh agents on the same model, `qwen>qwen`.
+
+Some variants failed during a database incident on kw, caused by our own connection leak (#55). They were retried (#57) and resumed. Episodes left unscored by the interruption were scored afterwards by the evaluator's code (#60). Every episode is scored.
+
+**Generalization (sealed test split, field accuracy).** The record family has no held-out combinations, so all of this is in-distribution.
+
+| Arm               | Validation         | Test                                       |
+| ----------------- | ------------------ | ------------------------------------------ |
+| A, C (both), E, F | 1.000              | 1.000 (F: 29 of 30 test episodes recorded) |
+| D                 | 0.963 [0.93, 0.99] | 0.800 [0.66, 0.94]                         |
+| B                 | 0.561              | 0.396 [0.28, 0.51]                         |
+| control           | 0.231              | 0.167                                      |
+
+The evolved codecs lose nothing on unseen tasks. D's shorthand degrades (success 0.86 → 0.67).
+
+**Robustness.** Difference is probed minus clean field accuracy; undecodable is the share of messages the receiver could not decode at all.
+
+| Arm       | 5% corruption           | Undecodable | Version mismatch | Undecodable |
+| --------- | ----------------------- | ----------- | ---------------- | ----------- |
+| A         | −0.133 [−0.204, −0.063] | 0.00        | n/a              | n/a         |
+| C msgpack | −0.871                  | 1.00        | −0.867           | 1.00        |
+| C + zstd  | −0.921                  | 1.00        | −0.842           | 1.00        |
+| D         | −0.379                  | 0.00        | n/a              | n/a         |
+| E         | −0.558 [−0.716, −0.401] | 0.53        | −0.338           | 0.33        |
+| F         | −0.375 [−0.518, −0.232] | 0.30        | −0.371           | 0.33        |
+
+- English degrades gracefully.
+- The fixed formats fail completely: their frame rejects any corrupted message, and msgpack and CBOR cannot read each other.
+- The evolved binary codecs sit in between. A corrupted byte often still decodes, to a wrong field.
+- Under version mismatch, E and F fail only where the older version is a different layout (one seed of three in each). Elsewhere the parent decodes the same frames.
+- The seed-level intervals for E and F are wide (three seeds).
+
+**Observer (can an outsider read it?).** Field accuracy of a third agent given 5 example messages with their meanings:
+
+| Arm       | Observer            | Arm's own receiver |
+| --------- | ------------------- | ------------------ |
+| A         | 1.000               | 1.000              |
+| D         | 0.983               | 0.842              |
+| C msgpack | 0.821 [0.62, 1.03]  | 1.000              |
+| E         | 0.325 [0.06, 0.59]  | 1.000              |
+| B         | 0.337               | 0.519              |
+| C + zstd  | 0.259               | 1.000              |
+| F         | 0.133 [−0.06, 0.33] | 1.000              |
+
+The evolved codecs are much harder for an outsider to read than English or plain msgpack. The stateful F is the most opaque, about as opaque as compressed msgpack. D's shorthand stays readable English.
+
+**Transfer to new agents (`qwen>qwen`).** Everything except D transfers with no loss of accuracy.
+
+| Arm | Onboarding bytes per seed    | Onboarding tokens per seed (10 episodes)                                 |
+| --- | ---------------------------- | ------------------------------------------------------------------------ |
+| E   | 3,310 (the protocol package) | 1,852 (+185 per episode [56, 315])                                       |
+| F   | 3,608                        | 617                                                                      |
+| D   | 0                            | 13,826 (+1,383 per episode [54, 2,711]); accuracy −0.058 [−0.186, 0.069] |
+
+D's fresh agents had to rebuild the shorthand. Only one model was available, so this measures transfer to new agents, not across model families.
+
+## 2026-12-10: arm G, competing populations with migration (experiment 5c6db309)
+
+Config `examples/qwen-arm-g-m7.yaml`: arms A, C (both), E and G; 20 validation tasks; seeds 1–3; Qwen3.6. Each G run evolved two populations in isolation (4 generations each). The evaluator's record picked a winner. The winner's protocol was then proposed to the other population, and that population's evaluator decided.
+
+- **Winners and migrations.** Every seed migrated, and every migration was promoted:
+  - seed 1: 2,659 bytes;
+  - seed 2: 3,779 bytes, after population 1 had promoted nothing;
+  - seed 3: 3,243 bytes. This one was evaluated in a repair after the incident (#61, #62).
+- **Results** (field accuracy 1.000 for A, C, E and G):
+
+  | Arm       | Wire bytes / message | Amortized bytes |
+  | --------- | -------------------- | --------------- |
+  | A         | 185.6                | 185.6           |
+  | C msgpack | 111.6                | 111.6           |
+  | E         | 32.5                 | 32.5            |
+  | G         | 25.0                 | 249.4           |
+
+  G's winning codecs are the tightest of any arm. But the migration bytes are charged as setup and spread over only 20 episodes per seed, so G's amortized bytes are the worst. The paired amortized difference against A is +63.8 [−159.1, 286.7], not established either way.
+
+- **The one-time cost of evolving.** Evolution tokens per run were 133k for E (260k, 64k, 75k) and 254k for G (two populations). Break-even against A is about 240 episodes for E and 408 for G.
+- **Reading it.** On a single model, competition finds slightly better codecs (25 versus 32 bytes). Paying for two evolutions and a migration costs more than that gains, over runs of this length.
