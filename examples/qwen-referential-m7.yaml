@@ -1,0 +1,35 @@
+# Milestone 7, referential family: the receiver picks the target among candidates.
+# Its test split holds attribute combinations that no training or validation task
+# contained, so the final test measures generalization to unseen combinations.
+# B is left out: it failed on records and costs the most gateway time. Launched
+# as queued runs; the key is read from FASTLLM_API_KEY, never written here.
+name: qwen36-referential-m7
+seeds: [1, 2, 3]
+models:
+  qwen:
+    kind: openai
+    base_url: http://192.168.10.125/v1
+    model: qwen3-6-35b-a3b
+    api_key_env: FASTLLM_API_KEY
+    quantization: NVFP4
+    temperature: 0.0
+    stream: true # the gateway cuts off responses whose headers take over 120 s
+    max_tokens: 8192
+roles:
+  sender: qwen
+  receiver: qwen
+task:
+  family: referential
+  train: 40
+  validation: 20
+  test: 40
+arms: [control, A, C, D, E, F]
+budgets:
+  tokens: 1500000
+  wall_clock_seconds: 5400
+  storage_bytes: 100000000
+  compute_seconds: 5400
+evolution:
+  max_generations: 4
+  plateau_generations: 3
+  train_tasks_per_generation: 6
