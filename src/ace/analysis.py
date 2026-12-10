@@ -364,6 +364,10 @@ def generalization(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+PROBE_VARIANTS = ("corrupt-", "version-mismatch")
+"""Variant labels of ``ace.probes`` (``Probe.name``)."""
+
+
 def robustness(
     rows: list[dict[str, Any]], seeds: Sequence[int] | None = None
 ) -> list[dict[str, Any]]:
@@ -373,8 +377,8 @@ def robustness(
     out = []
     for label in dict.fromkeys(r["label"] for r in rows if "@" in r["label"]):
         base, variant = label.split("@", 1)
-        if variant == "test":
-            continue
+        if not variant.startswith(PROBE_VARIANTS):
+            continue  # final test, observer and transfer have their own sections
         probed = [r for r in rows if r["label"] == label]
         clean = [r for r in rows if r["label"] == base]
         undecodable = [r["metrics"].get("probe.undecodable") for r in probed]
