@@ -235,3 +235,17 @@ def test_the_report_counts_the_one_time_evolution_cost_and_its_break_even() -> N
     assert "One-time evolution cost" not in analysis.report_markdown(
         _exp("openai"), ROWS, analysis.summarize(ROWS)
     )
+
+
+def test_robustness_holds_only_probes() -> None:
+    rows = [
+        *[_row("A", f"t{i}", 1.0, 100, 1000, 10) for i in range(3)],
+        *[{**_row("A", f"t{i}", 0.5, 100, 1000, 10), "label": "A@corrupt-0.05"} for i in range(3)],
+        *[{**_row("A", f"t{i}", 1.0, 100, 1000, 10), "label": "A@observer"} for i in range(3)],
+        *[{**_row("A", f"t{i}", 1.0, 100, 1000, 10), "label": "A@transfer:q>q"} for i in range(3)],
+        *[
+            {**_row("A", f"t{i}", 1.0, 100, 1000, 10), "label": "A@version-mismatch"}
+            for i in range(3)
+        ],
+    ]
+    assert [r["probe"] for r in analysis.robustness(rows)] == ["corrupt-0.05", "version-mismatch"]
