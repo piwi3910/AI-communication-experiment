@@ -266,3 +266,44 @@ Config `examples/qwen-arm-g-m7.yaml`: arms A, C (both), E and G; 20 validation t
 
 - **The one-time cost of evolving.** Evolution tokens per run were 133k for E (260k, 64k, 75k) and 254k for G (two populations). Break-even against A is about 240 episodes for E and 408 for G.
 - **Reading it.** On a single model, competition finds slightly better codecs (25 versus 32 bytes). Paying for two evolutions and a migration costs more than that gains, over runs of this length.
+
+## 2026-12-10: milestone 7 on the referential family (experiment 22fd7222)
+
+Config `examples/qwen-referential-m7.yaml`: arms control, A, C (both), D, E and F; 40 training, 20 validation and 40 test tasks; seeds 1–3; Qwen3.6. Every base and variant run succeeded (90 runs, 1,707 scored episodes). The variants were:
+
+- the sealed final test, 20 tasks per run;
+- a version mismatch and 5% corruption, as probes;
+- an observer with 5 examples.
+
+The record family has no held-out combinations, so this experiment is where generalization gets tested. Every test task in this config is a held-out combination, so the "in-distribution" test column is empty.
+
+- **Results on validation.** Field accuracy is 1.000 for A, C, E and F, 0.950 for D, and 0.200 for the control (chance).
+
+  | Arm              | Wire bytes / success | Tokens / success | Amortized bytes vs A (pairs; seeds)  |
+  | ---------------- | -------------------- | ---------------- | ------------------------------------ |
+  | A                | 78.3                 | 1,394            |                                      |
+  | C msgpack        | 56.5                 | 1,677            | −21.8 [−23.8, −19.8]; [−22.8, −20.7] |
+  | C msgpack + zstd | 65.3                 | 1,682            | −13.0 [−15.0, −11.0]; [−14.8, −11.2] |
+  | D                | 39.9                 | 4,610            | −40.4 [−44.3, −36.6]; [−48.3, −32.6] |
+  | E                | 37.4                 | 1,612            | −40.9 [−48.0, −33.8]; [−119.7, 37.9] |
+  | F                | 61.5                 | 1,610            | −16.8 [−21.7, −11.9]; [−69.1, 35.5]  |
+
+  On referential messages zstd adds more framing than it saves. E's saving is clear over pairs, but its seed interval crosses zero, so the seeds disagree on how much it saves.
+
+- **Tokens.** Every structured arm costs more tokens per episode than English: C costs +283, E +218, F +216 and D +2,985. So E's 113k and F's 104k evolution tokens per seed never break even in tokens. Only bytes improve.
+- **Generalization.** On held-out combinations the final test scores 1.000 for A, C, D, E and F, and 0.217 for the control. No arm lost accuracy between validation and the sealed test.
+- **Robustness.** The probe columns are probed minus clean field accuracy, over pairs. "Undecodable" is the share of messages the receiver could not decode at all.
+
+  | Arm              | Version mismatch | 5% corruption | Undecodable under corruption |
+  | ---------------- | ---------------- | ------------- | ---------------------------- |
+  | A                |                  | 0.000         | 0%                           |
+  | D                |                  | −0.067        | 0%                           |
+  | E                | −0.583           | −0.633        | 68%                          |
+  | F                | −0.333           | −0.783        | 88%                          |
+  | C msgpack        | −0.867           | −0.783        | 92%                          |
+  | C msgpack + zstd | −0.900           | −0.850        | 98%                          |
+
+  Text survives corruption and binary encodings do not, as on records.
+
+- **Observer.** An outsider decoded E's messages at 0.756 (receiver 1.000, difference −0.244 [−0.375, −0.114]), F's at 0.933 and D's at 0.857. A and C were fully readable. Short referential messages are far easier to read than records: on records the observer scored 0.325 on E and 0.133 on F.
+- **Reading it.** When messages are already short, an evolved protocol still saves bytes. E reaches D's size without D's accuracy loss or its token cost. But it gives up readability and robustness, and it never repays its evolution cost in tokens. The structure that made E and F worthwhile on records is mostly absent here.
