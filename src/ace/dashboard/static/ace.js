@@ -120,6 +120,122 @@ function runControls() {
   }
 }
 
+function experimentControls() {
+  const box = document.querySelector(".controls[data-experiment]");
+  if (!box) return;
+  const result = document.getElementById("experiment-control-result");
+  for (const b of box.querySelectorAll("button[data-action]")) {
+    b.addEventListener("click", async () => {
+      const action = b.dataset.action;
+      if (action === "cancel" && !box.dataset.confirmed) {
+        // a second click confirms, so no browser dialog is needed
+        box.dataset.confirmed = "1";
+        b.textContent = "Click again to cancel every run";
+        return;
+      }
+      const r = await fetch(
+        `/api/experiments/${box.dataset.experiment}/control/${action}`,
+        { method: "POST", credentials: "same-origin" },
+      );
+      if (!r.ok) {
+        result.textContent = `${action} failed: ${r.status}`;
+        return;
+      }
+      const body = await r.json();
+      result.textContent = `${action}: ${body.runs} runs`;
+      delete box.dataset.confirmed;
+      if (action === "cancel") b.textContent = "Cancel all";
+    });
+  }
+}
+
+const FEED_LIMIT = 300;
+
+function feedRow(msg) {
+  const tr = document.createElement("tr");
+  tr.dataset.label = msg.label;
+  tr.appendChild(cell(new Date(msg.at).toLocaleTimeString()));
+  const run = document.createElement("td");
+  const a = document.createElement("a");
+  a.href = `/ui/episodes/${msg.episode_id}`;
+  a.textContent = `${msg.label} · seed ${msg.seed}`;
+  run.appendChild(a);
+  tr.appendChild(run);
+  const codec = cell(msg.codec);
+  if (msg.outcome !== "delivered") codec.appendChild(pill(msg.outcome));
+  tr.appendChild(codec);
+  tr.appendChild(cell(`${msg.raw_bytes} / ${msg.wire_bytes}`));
+  const meaning = cell(msg.meaning ?? "");
+  meaning.className = "meaning";
+  tr.appendChild(meaning);
+  const wire = cell(msg.wire + (msg.wire_truncated ? " …" : ""));
+  wire.className = "wire";
+  tr.appendChild(wire);
+  return tr;
+}
+
+function liveMessages() {
+  const table = document.getElementById("feed");
+  if (!table) return;
+  const id = table.dataset.experiment;
+  const body = table.querySelector("tbody");
+  const filter = document.getElementById("feed-filter");
+  const paused = document.getElementById("feed-pause");
+  const live = document.getElementById("feed-live");
+  const empty = document.getElementById("feed-empty");
+  // Rows are stamped when their transaction starts, so one that commits late can
+  // carry an older time than rows already shown: look back a margin, drop repeats.
+  const LOOKBACK_MS = 30000;
+  const seen = new Set();
+  let newest = null;
+  let first = true;
+
+  const applyFilter = () => {
+    const want = filter.value.trim().toLowerCase();
+    for (const tr of body.children)
+      tr.hidden =
+        want !== "" && !tr.dataset.label.toLowerCase().startsWith(want);
+  };
+  filter.addEventListener("input", applyFilter);
+
+  async function poll() {
+    if (!paused.checked) {
+      const q = new URLSearchParams({ limit: first ? "100" : "200" });
+      if (newest) q.set("since", new Date(newest - LOOKBACK_MS).toISOString());
+      try {
+        const r = await fetch(`/api/experiments/${id}/messages?${q}`, {
+          credentials: "same-origin",
+        });
+        if (r.ok) {
+          const msgs = await r.json();
+          live.hidden = false;
+          for (const old of body.querySelectorAll("tr.fresh"))
+            old.classList.remove("fresh");
+          for (const msg of msgs.reverse()) {
+            const at = Date.parse(msg.at);
+            if (newest === null || at > newest) newest = at;
+            if (seen.has(msg.id)) continue;
+            seen.add(msg.id);
+            const tr = feedRow(msg);
+            if (!first) tr.classList.add("fresh");
+            body.prepend(tr);
+          }
+          while (body.children.length > FEED_LIMIT) body.lastChild.remove();
+          empty.hidden = body.children.length > 0;
+          applyFilter();
+          first = false;
+        } else {
+          live.hidden = true;
+        }
+      } catch {
+        live.hidden = true;
+      }
+    }
+    setTimeout(poll, 2000);
+  }
+  poll();
+}
+
 const LAYOUT = {
   margin: { l: 56, r: 16, t: 40, b: 48 },
   font: { size: 12 },
@@ -282,6 +398,8 @@ function lineage() {
 window.addEventListener("DOMContentLoaded", () => {
   liveRuns();
   runControls();
+  experimentControls();
+  liveMessages();
   charts();
   lineage();
 });

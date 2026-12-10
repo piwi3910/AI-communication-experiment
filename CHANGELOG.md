@@ -49,3 +49,4 @@ All notable changes to this project are recorded here.
 - Fix: launched runs no longer hold a database transaction open across model calls, so PostgreSQL's 5-minute idle-in-transaction timeout no longer kills them.
 - Fix: a resumed run scores the episodes its interruption left unscored, and arm G's settle sends a migration proposed before an interruption to the evaluator instead of skipping it.
 - Fix: arm G records a migration once even when a resumed run settles again, and counts migration bytes once per migrated version.
+- Dashboard: experiment-wide **Pause all**, **Resume all**, **Cancel all** and **Retry failed** (`POST /api/experiments/{id}/control/{action}`), a **Queue variants** form (final test, probes, observer, transfer), and a live message feed (`/ui/experiments/{id}/messages`, `GET /api/experiments/{id}/messages`) showing what each sender meant and what crossed the wire.

@@ -200,7 +200,13 @@ def _charts(summaries: list[analysis.ArmSummary]) -> dict[str, Any]:
 
 
 @router.get("/experiments/{experiment_id}")
-def experiment(request: Request, experiment_id: uuid.UUID, session: Session_ = None) -> Response:
+def experiment(
+    request: Request,
+    experiment_id: uuid.UUID,
+    session: Session_ = None,
+    queued: int | None = None,
+    error: str | None = None,
+) -> Response:
     if not _signed_in(session):
         return _login()
     from ace.launch import progress
@@ -239,7 +245,86 @@ def experiment(request: Request, experiment_id: uuid.UUID, session: Session_ = N
         populations=[p for p in populations if p.id in with_versions],
         episodes=len(rows),
         scored=sum(r["scored"] for r in rows),
+        queued=queued,
+        error=error,
     )
+
+
+def _csv(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def _count(text: str, what: str) -> int | None:
+    if not text.strip():
+        return None
+    try:
+        n = int(text)
+    except ValueError:
+        raise ValueError(f"{what} must be a whole number") from None
+    if n < 1:
+        raise ValueError(f"{what} must be at least 1")
+    return n
+
+
+@router.post("/experiments/{experiment_id}/variants")
+def queue_variants(
+    experiment_id: uuid.UUID,
+    labels: Annotated[str, Form()] = "",
+    final_test: Annotated[bool, Form()] = False,
+    limit: Annotated[str, Form()] = "",
+    version_mismatch: Annotated[bool, Form()] = False,
+    corrupt: Annotated[str, Form()] = "",
+    observer_examples: Annotated[str, Form()] = "",
+    transfer: Annotated[str, Form()] = "",
+    session: Session_ = None,
+) -> Response:
+    """Queue variants of the experiment's finished runs (``POST
+    /api/experiments/{id}/variants``): the sealed final test, probes, an observer,
+    transfer to new agents."""
+    if not _signed_in(session):
+        return _login()
+    from urllib.parse import quote
+
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    back = f"/ui/experiments/{experiment_id}"
+    try:
+        probes = ["version_mismatch"] if version_mismatch else []
+        probes += [f"corrupt:{rate}" for rate in _csv(corrupt)]
+        pairs = []
+        for pair in _csv(transfer):
+            sender, sep, receiver = pair.partition(">")
+            if not sep or not sender.strip() or not receiver.strip():
+                raise ValueError(f"transfer pair {pair!r} is not sender>receiver")
+            pairs.append((sender.strip(), receiver.strip()))
+        body = api.VariantsIn(
+            labels=_csv(labels) or None,
+            probes=probes,
+            final_test=final_test,
+            limit=_count(limit, "tasks per run"),
+            observer_examples=_count(observer_examples, "observer examples"),
+            transfer=pairs,
+        )
+        if not (body.final_test or body.probes or body.observer_examples or body.transfer):
+            raise ValueError("choose at least one variant")
+        runs = api.variants(experiment_id, body)["runs"]
+    except (HTTPException, ValidationError, ValueError) as e:
+        detail = str(e.detail) if isinstance(e, HTTPException) else str(e)
+        return RedirectResponse(f"{back}?error={quote(detail)}", status_code=303)
+    return RedirectResponse(f"{back}?queued={len(runs)}", status_code=303)
+
+
+@router.get("/experiments/{experiment_id}/messages")
+def messages(request: Request, experiment_id: uuid.UUID, session: Session_ = None) -> Response:
+    if not _signed_in(session):
+        return _login()
+    with api.session() as s:
+        e = s.get(m.Experiment, experiment_id)
+        if e is None:
+            return _page(request, "missing.html", what=f"experiment {experiment_id}")
+        name = e.name
+    return _page(request, "messages.html", experiment_id=experiment_id, name=name)
 
 
 @router.get("/runs/{run_id}")

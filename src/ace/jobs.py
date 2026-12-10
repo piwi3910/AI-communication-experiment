@@ -185,6 +185,39 @@ def _flag(engine: Engine, run_id: uuid.UUID, *, pause: bool) -> str:
         return str(s.scalar(select(Run.status).where(Run.id == run_id)))
 
 
+APPLIES_TO = {
+    "pause": ("pending", "running"),
+    "resume": ("pending", "running", "paused"),
+    "cancel": ("pending", "running", "paused"),
+    "retry": ("failed",),
+}
+"""The run statuses each experiment-wide action touches; other runs are left alone."""
+
+
+def control_experiment(engine: Engine, experiment_id: uuid.UUID, action: str) -> dict[str, int]:
+    """Apply a run action to every run of an experiment it applies to (pause and
+    cancel the unfinished ones, resume the held ones, retry the failed ones). Each
+    run records the action in its own events. Returns the runs touched, by status."""
+    do = {
+        "pause": request_pause,
+        "resume": request_resume,
+        "cancel": request_cancel,
+        "retry": request_retry,
+    }[action]
+    with Session(engine) as s:
+        query = select(Run.id).where(
+            Run.experiment_id == experiment_id, Run.status.in_(APPLIES_TO[action])
+        )
+        if action == "resume":
+            query = query.where((Run.status == "paused") | Run.pause_requested)
+        ids = list(s.scalars(query.order_by(Run.created_at)))
+    counts: dict[str, int] = {}
+    for run_id in ids:
+        status = do(engine, run_id)
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
 def recover(engine: Engine, stale_after: timedelta, max_attempts: int = 3) -> dict[str, int]:
     """Requeue or fail runs whose worker stopped heartbeating."""
     cutoff = func.now() - literal(stale_after, Interval)
