@@ -16,7 +16,25 @@ main %}
   <a href="/api/experiments/{{ e.id }}/export.jsonl">Export JSONL</a>
 </p>
 
+<p class="links">
+  <a href="/ui/experiments/{{ e.id }}/messages">Live messages</a>
+</p>
+{% if queued is not none %}
+<p class="notice">Queued {{ queued }} variant runs.</p>
+{% endif %} {% if error %}
+<p class="error">{{ error }}</p>
+{% endif %}
+
 <h2>Runs <span class="live" id="live" hidden>live</span></h2>
+<div class="controls" data-experiment="{{ e.id }}">
+  <button data-action="pause">Pause all</button>
+  <button data-action="resume">Resume all</button>
+  <button data-action="cancel" class="danger">Cancel all</button>
+  <button data-action="retry">Retry failed</button>
+  <span class="muted" id="experiment-control-result"
+    >Acts on every run it applies to, between episodes or generations.</span
+  >
+</div>
 <table id="runs" data-experiment="{{ e.id }}">
   <thead>
     <tr>
@@ -48,6 +66,61 @@ main %}
     {% endfor %}
   </tbody>
 </table>
+
+<details class="variants">
+  <summary>Queue variants of the finished runs</summary>
+  <p class="muted">
+    Variants replay the experiment's finished runs. The sealed final test
+    freezes them first, so their protocols can no longer change. Probes replay
+    episodes with the message corrupted or the receiver on another protocol
+    version; an observer that never shared the protocol tries to read it; a
+    transfer hands each run's protocol to new agents.
+  </p>
+  <form
+    method="post"
+    action="/ui/experiments/{{ e.id }}/variants"
+    class="stack"
+  >
+    <div class="row">
+      <label
+        >Arm labels
+        <span class="muted">(comma-separated; empty: every finished run)</span>
+        <input name="labels" placeholder="A, E, F" />
+      </label>
+      <label
+        >Tasks per run <span class="muted">(empty: the whole split)</span>
+        <input name="limit" inputmode="numeric" />
+      </label>
+    </div>
+    <label class="check"
+      ><input type="checkbox" name="final_test" value="true" /> Sealed final
+      test</label
+    >
+    <label class="check"
+      ><input type="checkbox" name="version_mismatch" value="true" /> Probe:
+      receiver on another protocol version</label
+    >
+    <div class="row">
+      <label
+        >Probe: corruption rates
+        <span class="muted">(comma-separated, e.g. 0.05, 0.1)</span>
+        <input name="corrupt" />
+      </label>
+      <label
+        >Observer examples <span class="muted">(empty: no observer)</span>
+        <input name="observer_examples" inputmode="numeric" />
+      </label>
+      <label
+        >Transfer
+        <span class="muted"
+          >(sender&gt;receiver model names, comma-separated)</span
+        >
+        <input name="transfer" placeholder="qwen>qwen" />
+      </label>
+    </div>
+    <button>Queue variants</button>
+  </form>
+</details>
 
 <h2>Results</h2>
 <p class="muted">

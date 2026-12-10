@@ -17,10 +17,11 @@ import hmac
 import os
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine, select
@@ -582,6 +583,93 @@ def control(
         "retry": jobs.request_retry,
     }
     return {"status": do[action](owner_engine(), run_id)}
+
+
+@router.post("/experiments/{experiment_id}/control/{action}", dependencies=[Admin])
+def control_experiment(
+    experiment_id: uuid.UUID, action: Literal["pause", "resume", "cancel", "retry"]
+) -> dict[str, Any]:
+    """Apply a run action to every run of the experiment it applies to: pause or
+    cancel the unfinished runs, resume the held ones, retry the failed ones.
+    Returns how many runs were touched, by their status afterwards."""
+    from ace import jobs
+
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+    counts = jobs.control_experiment(owner_engine(), experiment_id, action)
+    return {"runs": sum(counts.values()), "statuses": counts}
+
+
+MESSAGE_PREVIEW = 96
+"""Wire bytes shown per message, as hex, when the codec is not plain text."""
+
+
+@router.get("/experiments/{experiment_id}/messages", dependencies=[Admin])
+def experiment_messages(
+    experiment_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    since: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """The experiment's newest messages, newest first: what each sender meant, and
+    what crossed the wire (text, or hex for an encoded frame). A message is stored
+    when its episode is recorded, so it appears once its episode finishes. With
+    ``since``, only messages recorded after that time. The answer is never part of
+    a message."""
+    import json
+
+    from ace.launch import run_label
+
+    with session() as s:
+        _get(s, m.Experiment, experiment_id)
+        query = (
+            select(m.Message, m.Episode, m.Run)
+            .join(m.Episode, m.Message.episode_id == m.Episode.id)
+            .join(m.Run, m.Episode.run_id == m.Run.id)
+            .where(m.Run.experiment_id == experiment_id)
+        )
+        if since is not None:
+            query = query.where(m.Message.created_at > since)
+        rows = s.execute(query.order_by(m.Message.created_at.desc()).limit(limit)).all()
+        store = DbStore(owner_engine())
+        meanings: dict[uuid.UUID, dict[int, str]] = {}
+        out = []
+        for msg, episode, run in rows:
+            if episode.id not in meanings:
+                meanings[episode.id] = {}
+                if episode.trace_artifact_hash is not None:
+                    try:
+                        t = json.loads(store.get(episode.trace_artifact_hash))
+                        meanings[episode.id] = {x["seq"]: x["text"] for x in t["messages"]}
+                    except (ArtifactError, KeyError, ValueError):
+                        pass
+            try:
+                payload = store.get(msg.payload_artifact_hash)
+            except ArtifactError:
+                payload = b""
+            text_codec = msg.codec == "text"
+            out.append(
+                {
+                    "id": str(msg.id),
+                    "at": msg.created_at.isoformat(),
+                    "run_id": str(run.id),
+                    "label": run_label(run),
+                    "seed": run.seed,
+                    "episode_id": str(episode.id),
+                    "seq": msg.seq,
+                    "codec": msg.codec,
+                    "outcome": msg.outcome,
+                    "raw_bytes": msg.raw_bytes,
+                    "wire_bytes": msg.wire_bytes,
+                    "meaning": meanings[episode.id].get(msg.seq),
+                    "wire": (
+                        payload.decode("utf-8", errors="replace")
+                        if text_codec
+                        else payload[:MESSAGE_PREVIEW].hex(" ")
+                    ),
+                    "wire_truncated": not text_codec and len(payload) > MESSAGE_PREVIEW,
+                }
+            )
+        return out
 
 
 @router.get("/runs/{run_id}/events", dependencies=[Admin])

@@ -778,6 +778,14 @@ def _planned(plan: dict[str, Any]) -> int:
     return n
 
 
+def run_label(r: m.Run) -> str:
+    """The arm label, with the variant after ``@`` for a variant run."""
+    if not r.plan:
+        return r.arm
+    variant = r.plan.get("variant")
+    return str(r.plan["label"]) + (f"@{variant}" if variant else "")
+
+
 def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     """One row per run: status, episodes done of planned, latest generation."""
     runs = list(
@@ -808,11 +816,7 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": str(r.id),
-                "label": (
-                    r.plan["label"] + (f"@{r.plan['variant']}" if r.plan.get("variant") else "")
-                    if r.plan
-                    else r.arm
-                ),
+                "label": run_label(r),
                 "arm": r.arm,
                 "seed": r.seed,
                 "status": r.status,
@@ -827,4 +831,12 @@ def progress(s: Session, experiment_id: uuid.UUID) -> list[dict[str, Any]]:
     return out
 
 
-__all__ = ["Cancelled", "execute", "labels_for", "launch", "launch_variants", "progress"]
+__all__ = [
+    "Cancelled",
+    "execute",
+    "labels_for",
+    "launch",
+    "launch_variants",
+    "progress",
+    "run_label",
+]

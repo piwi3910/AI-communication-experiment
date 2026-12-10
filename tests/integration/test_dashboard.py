@@ -261,3 +261,101 @@ def test_an_operator_approves_or_declines_a_held_promotion(
     # deciding again is refused and shown back
     again = client.post(f"/ui/approvals/{evaluations[0]}", data={"decision": "decline"})
     assert "no pending evaluation" in again.text
+
+
+H = {"Authorization": "Bearer adm"}
+
+
+async def _executed(
+    client: TestClient, engine: Engine, evaluator: Engine, labels: str = "A"
+) -> uuid.UUID:
+    r = client.post(
+        "/ui/new",
+        data={"config_text": CONFIG.read_text(), "labels": labels, "limit": "2"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, r.text
+    eid = uuid.UUID(r.headers["location"].rsplit("/", 1)[1])
+    worker = jobs.Worker(engine, functools.partial(execute, evaluator=evaluator))
+    while await worker.run_once() is not None:
+        pass
+    return eid
+
+
+async def test_the_message_feed_shows_what_was_meant_and_what_crossed_the_wire(
+    migrated_engine: Engine, site: tuple[TestClient, Engine, Engine]
+) -> None:
+    client, evaluator, _ = site
+    eid = await _executed(client, migrated_engine, evaluator, "A, C:msgpack")
+    msgs = client.get(f"/api/experiments/{eid}/messages", params={"limit": 200}).json()
+    assert len(msgs) == 8  # 2 labels x 2 seeds x 2 tasks, one message each
+    assert [x["at"] for x in msgs] == sorted((x["at"] for x in msgs), reverse=True)
+    english = next(x for x in msgs if x["label"] == "A")
+    assert english["codec"] == "text" and english["wire"] == english["meaning"]
+    packed = next(x for x in msgs if x["label"] == "C:msgpack")
+    assert packed["codec"] != "text" and packed["meaning"]
+    assert bytes.fromhex(packed["wire"].replace(" ", ""))  # the frame, as hex
+    assert client.get(f"/api/experiments/{eid}/messages", params={"limit": 3}).json() == msgs[:3]
+    later = client.get(f"/api/experiments/{eid}/messages", params={"since": msgs[0]["at"]})
+    assert later.json() == []
+    page = client.get(f"/ui/experiments/{eid}/messages").text
+    assert 'id="feed"' in page and f'data-experiment="{eid}"' in page
+    assert f'href="/ui/experiments/{eid}/messages"' in client.get(f"/ui/experiments/{eid}").text
+    # operator only: agents cannot read the feed
+    no = TestClient(web.app, base_url="https://testserver")
+    assert no.get(f"/api/experiments/{eid}/messages").status_code == 401
+    as_agent = no.get(f"/api/experiments/{eid}/messages", headers={"Authorization": "Bearer agt"})
+    assert as_agent.status_code == 403
+
+
+def test_an_operator_pauses_resumes_and_cancels_a_whole_experiment(
+    migrated_engine: Engine, site: tuple[TestClient, Engine, Engine]
+) -> None:
+    client, _, _ = site
+    r = client.post(
+        "/ui/new",
+        data={"config_text": CONFIG.read_text(), "labels": "control, A", "limit": "2"},
+        follow_redirects=False,
+    )
+    eid = uuid.UUID(r.headers["location"].rsplit("/", 1)[1])
+    assert 'data-experiment="' in client.get(f"/ui/experiments/{eid}").text
+    paused = client.post(f"/api/experiments/{eid}/control/pause", headers=H).json()
+    assert paused == {"runs": 4, "statuses": {"pending": 4}}
+    with Session(migrated_engine) as s:
+        flags = s.scalars(select(m.Run.pause_requested).where(m.Run.experiment_id == eid))
+        assert all(flags)
+    assert client.post(f"/api/experiments/{eid}/control/resume", headers=H).json()["runs"] == 4
+    assert client.post(f"/api/experiments/{eid}/control/resume", headers=H).json()["runs"] == 0
+    assert client.post(f"/api/experiments/{eid}/control/retry", headers=H).json()["runs"] == 0
+    cancelled = client.post(f"/api/experiments/{eid}/control/cancel", headers=H).json()
+    assert cancelled == {"runs": 4, "statuses": {"cancelled": 4}}
+    assert client.post(f"/api/experiments/{eid}/control/cancel", headers=H).json()["runs"] == 0
+    assert client.post(f"/api/experiments/{eid}/control/stop", headers=H).status_code == 422
+    missing = client.post(f"/api/experiments/{uuid.uuid4()}/control/pause", headers=H)
+    assert missing.status_code == 404
+
+
+async def test_an_operator_queues_variants_from_the_experiment_page(
+    migrated_engine: Engine, site: tuple[TestClient, Engine, Engine]
+) -> None:
+    client, evaluator, _ = site
+    eid = await _executed(client, migrated_engine, evaluator)
+    nothing = client.post(f"/ui/experiments/{eid}/variants", data={}, follow_redirects=False)
+    assert nothing.status_code == 303 and "error=" in nothing.headers["location"]
+    bad = client.post(
+        f"/ui/experiments/{eid}/variants",
+        data={"transfer": "qwen"},
+        follow_redirects=False,
+    )
+    assert "error=" in bad.headers["location"]
+    shown = client.get(bad.headers["location"]).text
+    assert 'class="error"' in shown and "sender&gt;receiver" in shown
+    r = client.post(
+        f"/ui/experiments/{eid}/variants",
+        data={"final_test": "true", "limit": "1", "corrupt": "0.05"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303 and r.headers["location"].endswith("?queued=4"), r.headers
+    assert "Queued 4 variant runs." in client.get(r.headers["location"]).text
+    labels = {x["label"] for x in client.get(f"/api/experiments/{eid}/progress").json()}
+    assert {"A@test", "A@corrupt-0.05"} <= labels, labels

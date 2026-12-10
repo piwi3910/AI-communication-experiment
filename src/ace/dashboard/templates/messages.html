@@ -1,0 +1,39 @@
+{% extends "base.html" %} {% block title %}Messages · {{ name }}{% endblock %}
+{% block main %}
+<p><a href="/ui/experiments/{{ experiment_id }}">← experiment</a></p>
+<div class="head">
+  <h1>Messages · {{ name }}</h1>
+  <span class="live" id="feed-live" hidden>live</span>
+</div>
+<p class="muted">
+  The newest messages first, refreshed every two seconds. A message is stored
+  when its episode is recorded, so it appears once its episode finishes. "Meant"
+  is what the sender wrote; "On the wire" is what was transmitted: the text, or
+  the encoded frame in hex. The task's answer is never shown here.
+</p>
+<div class="row">
+  <label
+    >Arm <span class="muted">(filter)</span>
+    <input id="feed-filter" placeholder="E" />
+  </label>
+  <label class="check"
+    ><input type="checkbox" id="feed-pause" /> Pause the feed</label
+  >
+</div>
+<div class="scroll">
+  <table class="feed" id="feed" data-experiment="{{ experiment_id }}">
+    <thead>
+      <tr>
+        <th>Time</th>
+        <th>Run</th>
+        <th>Codec</th>
+        <th>Bytes (raw / wire)</th>
+        <th>Meant</th>
+        <th>On the wire</th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+</div>
+<p class="muted" id="feed-empty">No messages yet.</p>
+{% endblock %}

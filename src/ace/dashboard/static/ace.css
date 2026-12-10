@@ -300,3 +300,31 @@ td.clip {
     grid-template-columns: 1fr;
   }
 }
+.notice {
+  color: #1a7f37;
+}
+.variants {
+  margin: 1rem 0 1.5rem;
+}
+.variants summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+label.check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.feed td.wire {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  word-break: break-all;
+  max-width: 36rem;
+}
+.feed td.meaning {
+  word-break: break-word;
+  max-width: 28rem;
+}
+.feed tr.fresh {
+  background: #fff8c5;
+}
